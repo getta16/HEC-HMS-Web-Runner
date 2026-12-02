@@ -245,15 +245,31 @@
     return out;
   }
   // observed flow with gaps (NaN) → linear across gaps of at most maxSteps with data on both sides,
-  // else the simulated flow. how: 0 observed, SRC.INTERP, SRC.SIM
-  function fillFlow(obs, sim, maxSteps) {
+  // else the simulated flow scaled to meet the observed flow: the ratio observed / simulated over up to
+  // opt.ratioSteps observed steps on each side of the gap, blended across it; on a side without data
+  // the ratio fades back to 1 (e-folding opt.decaySteps). how: 0 observed, SRC.INTERP, SRC.SIM
+  function fillFlow(obs, sim, maxSteps, opt = {}) {
     const n = obs.length, values = Float64Array.from(obs), how = new Uint8Array(n);
+    const rs = opt.ratioSteps ?? 0, decay = opt.decaySteps ?? Infinity, lo = opt.minRatio ?? 0.1, hi = opt.maxRatio ?? 10;
+    // observed / simulated over the observed steps from i going by dir (+1 / -1); NaN when unknown
+    const ratio = (i, dir) => {
+      let so = 0, ss = 0, c = 0;
+      for (let k = i; k >= 0 && k < n && c < rs && !isNaN(obs[k]); k += dir, c++) if (sim && sim[k] > 0) { so += obs[k]; ss += sim[k]; }
+      return ss > 0 ? Math.min(hi, Math.max(lo, so / ss)) : NaN;
+    };
+    const fade = (r, d) => 1 + (r - 1) * Math.exp(-d / decay);
     for (let i = 0; i < n;) {
       if (!isNaN(obs[i])) { i++; continue; }
       let j = i; while (j < n && isNaN(obs[j])) j++;
       const a = i - 1, b = j; // valid neighbours (a >= 0, b < n)
       if (a >= 0 && b < n && j - i <= maxSteps) for (let k = i; k < j; k++) { values[k] = obs[a] + (obs[b] - obs[a]) * (k - a) / (b - a); how[k] = SRC.INTERP; }
-      else for (let k = i; k < j; k++) { values[k] = sim ? sim[k] : NaN; how[k] = SRC.SIM; }
+      else {
+        const ra = a >= 0 ? ratio(a, -1) : NaN, rb = b < n ? ratio(b, 1) : NaN;
+        for (let k = i; k < j; k++) {
+          const r = isFinite(ra) && isFinite(rb) ? ra + (rb - ra) * (k - a) / (b - a) : isFinite(ra) ? fade(ra, k - a) : isFinite(rb) ? fade(rb, b - k) : 1;
+          values[k] = sim ? sim[k] * r : NaN; how[k] = SRC.SIM;
+        }
+      }
       i = j;
     }
     return { values, how };
@@ -282,7 +298,7 @@
       lede: 'รันแบบจำลอง HEC-HMS ลุ่มน้ำ KSM (Run sep2026) ต่อเนื่องจนถึงเวลาปัจจุบันในเบราว์เซอร์ ทุก 15 นาทีหน้านี้จะดึงข้อมูลฝนและน้ำท่าล่าสุด เติมช่วงที่ข้อมูลขาดหาย แล้วรันใหม่ให้เอง',
       notice: '<b>ค่าที่เติมไม่ใช่ข้อมูลตรวจวัด</b> ช่วงที่แรเงาสีส้มบนกราฟคือช่วงที่เติมข้อมูล ช่วงสีแดงคือไม่มีข้อมูลฝนเลยจึงถือว่าฝน = 0 ค่าสถิติเทียบน้ำท่า (NSE, KGE) คำนวณจากข้อมูลจริงเท่านั้น',
       methodsTitle: 'ที่มาของข้อมูลและวิธีเติมข้อมูล',
-      methods: '<p><b>ลำดับแหล่งข้อมูล</b>ไฟล์ที่นำเข้าในหน้านี้ → KSM_004_Desktop_V2.dss (ถึง 30 ก.ย. 2026) → ไฟล์โทรมาตรใน web/data/ksm/live/ → API iwasam.com/ksm (ถ้าเปิดใน iwasam.json) ช่วงเวลาใดที่แหล่งก่อนหน้าไม่มีค่า จะใช้แหล่งถัดไป</p><p><b>สถานีฝน</b>ถึง 30 ก.ย. 2026 23:46 ใช้ DSS หลังจากนั้นแต่ละสถานีในแบบจำลองใช้ข้อมูล API ของสถานีชื่อตรงกัน (RID-KU 001 ← RID-KU001 · 002 ← RID-KU002 · 003 ← RID-KU003 · 004 ← RID-KU004) ฝน “rainfall from 7am” เป็นฝนสะสมตั้งแต่ 7 โมงเช้า หน้านี้แปลงเป็นฝนราย 5 นาที (ผลต่างของค่าสะสม เริ่มนับใหม่หลัง 07:00) ค่าที่เกิน 150 มม./ชม. ถือว่าเครื่องวัดผิดพลาด</p><p><b>เปลี่ยนสถานี</b>ในตารางด้านบน ช่อง “ข้อมูลจาก” เลือกสถานีอื่นให้สถานีในแบบจำลองได้ สถานีที่เลือกอ่านจาก API ทั้งช่วงที่รัน (ไม่ใช้ DSS และไฟล์โทรมาตรของสถานีเดิม) ค่าที่เลือกจำไว้ในเบราว์เซอร์นี้</p><p><b>เติมข้อมูลฝน</b>ช่วงที่สถานีไม่มีข้อมูล ใช้ค่าเฉลี่ยถ่วงน้ำหนักด้วยระยะทาง (IDW, กำลัง 2) จากสถานีอื่นที่มีข้อมูลในช่วงเวลาเดียวกันและอยู่ห่างไม่เกิน 60 กม. รวมสถานีฝนอื่นใน API ที่แบบจำลองไม่ได้ใช้ (พิกัดจาก iwasam.com/ksm/api/weather-stations) ถ้าไม่มีสถานีใดมีข้อมูล ถือว่าฝน = 0</p><p><b>สถานีน้ำท่า</b>RID-KU-WL001 (Weir_KSM), RID-KU-WL008 (Weir_TKD) จากไฟล์โทรมาตร ค่า Q (m3/s) ราย 15 นาที · RID-KU-WL006 (Weir_NPK) ยกเลิกแล้ว ใช้ RID-KU-WL008 × 0.8</p><p><b>เติมข้อมูลน้ำท่า</b>ช่องว่างไม่เกิน 6 ชั่วโมงที่มีข้อมูลทั้งสองฝั่ง ลากเส้นตรง ช่องว่างที่ยาวกว่านั้นหรือหลังข้อมูลล่าสุด ใช้น้ำท่าจากแบบจำลอง ปุ่ม “ส่งออกน้ำท่าเป็น CSV” ที่ element จะมีคอลัมน์น้ำท่าเติมข้อมูลและวิธีที่ใช้</p><p><b>อัปเดตข้อมูล</b>หน้านี้ดึงข้อมูลจาก API iwasam.com/ksm เอง (ฝน: api/weather/สถานี, น้ำท่า: api/water/สถานี ค่า -999 ถือว่าไม่มีข้อมูล) ครั้งแรกขอเฉพาะช่วงหลังข้อมูล DSS/CSV จากนั้นขอเฉพาะวันล่าสุดทุกครั้งที่อัปเดต หรือดาวน์โหลดไฟล์ CSV จากระบบโทรมาตร แล้วลากมาวางในหน้านี้ (ใช้เฉพาะเครื่องนี้) หรือให้ทุกคนเห็น: รัน <code>node tools/update_live.js ไฟล์.csv …</code> แล้ว commit โฟลเดอร์ web/data/ksm/live</p>',
+      methods: '<p><b>ลำดับแหล่งข้อมูล</b>ไฟล์ที่นำเข้าในหน้านี้ → KSM_004_Desktop_V2.dss (ถึง 30 ก.ย. 2026) → ไฟล์โทรมาตรใน web/data/ksm/live/ → API iwasam.com/ksm (ถ้าเปิดใน iwasam.json) ช่วงเวลาใดที่แหล่งก่อนหน้าไม่มีค่า จะใช้แหล่งถัดไป</p><p><b>สถานีฝน</b>ถึง 30 ก.ย. 2026 23:46 ใช้ DSS หลังจากนั้นแต่ละสถานีในแบบจำลองใช้ข้อมูล API ของสถานีชื่อตรงกัน (RID-KU 001 ← RID-KU001 · 002 ← RID-KU002 · 003 ← RID-KU003 · 004 ← RID-KU004) ฝน “rainfall from 7am” เป็นฝนสะสมตั้งแต่ 7 โมงเช้า หน้านี้แปลงเป็นฝนราย 5 นาที (ผลต่างของค่าสะสม เริ่มนับใหม่หลัง 07:00) ค่าที่เกิน 150 มม./ชม. ถือว่าเครื่องวัดผิดพลาด</p><p><b>เปลี่ยนสถานี</b>ในตารางด้านบน ช่อง “ข้อมูลจาก” เลือกสถานีอื่นให้สถานีในแบบจำลองได้ สถานีที่เลือกอ่านจาก API ทั้งช่วงที่รัน (ไม่ใช้ DSS และไฟล์โทรมาตรของสถานีเดิม) ค่าที่เลือกจำไว้ในเบราว์เซอร์นี้</p><p><b>เติมข้อมูลฝน</b>ช่วงที่สถานีไม่มีข้อมูล ใช้ค่าเฉลี่ยถ่วงน้ำหนักด้วยระยะทาง (IDW, กำลัง 2) จากสถานีอื่นที่มีข้อมูลในช่วงเวลาเดียวกันและอยู่ห่างไม่เกิน 60 กม. รวมสถานีฝนอื่นใน API ที่แบบจำลองไม่ได้ใช้ (พิกัดจาก iwasam.com/ksm/api/weather-stations) ถ้าไม่มีสถานีใดมีข้อมูล ถือว่าฝน = 0</p><p><b>สถานีน้ำท่า</b>RID-KU-WL001 (Weir_KSM), RID-KU-WL008 (Weir_TKD) จากไฟล์โทรมาตร ค่า Q (m3/s) ราย 15 นาที · RID-KU-WL006 (Weir_NPK) ยกเลิกแล้ว ใช้ RID-KU-WL008 × 0.8</p><p><b>เติมข้อมูลน้ำท่า</b>ช่องว่างไม่เกิน 6 ชั่วโมงที่มีข้อมูลทั้งสองฝั่ง ลากเส้นตรง ช่องว่างที่ยาวกว่านั้นหรือหลังข้อมูลล่าสุด ใช้น้ำท่าจากแบบจำลองคูณสัดส่วน (ค่าที่วัดได้ ÷ แบบจำลอง เฉลี่ย 24 ชม. ติดกับช่องว่าง) ไล่สัดส่วนจากฝั่งหนึ่งไปอีกฝั่ง ถ้ามีข้อมูลฝั่งเดียว สัดส่วนจะค่อยๆ กลับเป็น 1 (ลดลงครึ่งทางในราว 2 วัน) ปุ่ม “ส่งออกน้ำท่าเป็น CSV” ที่ element จะมีคอลัมน์น้ำท่าเติมข้อมูลและวิธีที่ใช้</p><p><b>อัปเดตข้อมูล</b>หน้านี้ดึงข้อมูลจาก API iwasam.com/ksm เอง (ฝน: api/weather/สถานี, น้ำท่า: api/water/สถานี ค่า -999 ถือว่าไม่มีข้อมูล) ครั้งแรกขอเฉพาะช่วงหลังข้อมูล DSS/CSV จากนั้นขอเฉพาะวันล่าสุดทุกครั้งที่อัปเดต หรือดาวน์โหลดไฟล์ CSV จากระบบโทรมาตร แล้วลากมาวางในหน้านี้ (ใช้เฉพาะเครื่องนี้) หรือให้ทุกคนเห็น: รัน <code>node tools/update_live.js ไฟล์.csv …</code> แล้ว commit โฟลเดอร์ web/data/ksm/live</p>',
       liveTitle: 'ข้อมูลฝนและน้ำท่า · อัปเดตอัตโนมัติ',
       liveHint: (a, b) => `รันล่าสุด ${a} · อัปเดตครั้งต่อไป ${b}`,
       liveHintOff: (a) => `รันล่าสุด ${a} · ปิดการอัปเดตอัตโนมัติ`,
@@ -292,7 +308,7 @@
       fetching: 'กำลังดึงข้อมูลฝนและน้ำท่า…', loadingCfg: 'กำลังโหลด iWASAM…',
       thGage: 'สถานีในแบบจำลอง', thStation: 'ข้อมูลจาก', thKind: 'ชนิด', thLast: 'ข้อมูลจริงล่าสุด', thReal: 'ข้อมูลจริง', thFilled: 'เติมข้อมูล', thStrip: 'ความครบของข้อมูลในช่วงที่รัน',
       rain: 'ฝน', flow: 'น้ำท่า',
-      lgReal: 'ข้อมูลจริง', lgIdw: 'เติมจากสถานีข้างเคียง (IDW)', lgZero: 'ไม่มีข้อมูล ถือว่าฝน = 0', lgInterp: 'ประมาณช่วงสั้น (เส้นตรง)', lgSim: 'ใช้น้ำท่าจากแบบจำลอง',
+      lgReal: 'ข้อมูลจริง', lgIdw: 'เติมจากสถานีข้างเคียง (IDW)', lgZero: 'ไม่มีข้อมูล ถือว่าฝน = 0', lgInterp: 'ประมาณช่วงสั้น (เส้นตรง)', lgSim: 'น้ำท่าจากแบบจำลอง ปรับสัดส่วนให้ต่อกับค่าที่วัดได้',
       filledRain: (idw, zero) => `IDW ${idw} · ฝน 0 ${zero}`, filledFlow: (ip, sim) => `เส้นตรง ${ip} · แบบจำลอง ${sim}`,
       derived: (g, k) => `= ${g} × ${k}`,
       srcNames: { 1: 'DSS', 2: 'CSV', 3: 'API', 4: 'นำเข้า' },
@@ -311,7 +327,7 @@
       lede: 'Runs the HEC-HMS model of the KSM basin (Run sep2026) continuously up to the current time in the browser. Every 15 minutes the page fetches the latest rainfall and flow, fills the missing periods and runs again.',
       notice: '<b>Filled values are not measurements.</b> Orange shading on the charts marks filled periods; red marks periods with no rainfall data at all, where rain is taken as 0. Fit statistics (NSE, KGE) use real observations only.',
       methodsTitle: 'Data sources and gap filling',
-      methods: '<p><b>Source order</b>Files imported on this page → KSM_004_Desktop_V2.dss (to 30 Sep 2026) → telemetry files in web/data/ksm/live/ → the iwasam.com/ksm API (when enabled in iwasam.json). Where a source has no value, the next one is used.</p><p><b>Rain gages</b>Up to 30 Sep 2026 23:46 the DSS record is used; after it each model gage reads the API station of the same name (RID-KU 001 ← RID-KU001 · 002 ← RID-KU002 · 003 ← RID-KU003 · 004 ← RID-KU004). “Rainfall from 7am” is cumulative since 07:00; the page turns it into 5-minute rain (differences of the cumulative value, restarting after 07:00). Steps above 150 mm/h are treated as gauge errors.</p><p><b>Changing stations</b>In the “Data from” column of the table above, any model gage can take another station. A chosen station is read from the API over the whole run window (the DSS record and telemetry files of the original station are not used). The choice is kept in this browser.</p><p><b>Rain gap filling</b>A gage without data takes the inverse-distance weighted rain (IDW, power 2) of the gages within 60 km that have data at that time, including the other API rain stations no model gage reads (coordinates from iwasam.com/ksm/api/weather-stations); when none has, rain is 0.</p><p><b>Flow gages</b>RID-KU-WL001 (Weir_KSM) and RID-KU-WL008 (Weir_TKD) from the telemetry files, Q (m3/s) every 15 minutes · RID-KU-WL006 (Weir_NPK) is closed and uses RID-KU-WL008 × 0.8.</p><p><b>Flow gap filling</b>Gaps of up to 6 hours with data on both sides are interpolated linearly; longer gaps and the time after the latest reading take the simulated flow. “Export flow CSV” on an element adds the filled flow and the method used.</p><p><b>Updating data</b>The page reads the iwasam.com/ksm API itself (rain: api/weather/station, flow: api/water/station; -999 is missing): at first only the time after the DSS/CSV data, then only the latest day on each update. Otherwise, download CSV files from the telemetry system and drop them on this page (this computer only), or for everyone: run <code>node tools/update_live.js file.csv …</code> and commit web/data/ksm/live.</p>',
+      methods: '<p><b>Source order</b>Files imported on this page → KSM_004_Desktop_V2.dss (to 30 Sep 2026) → telemetry files in web/data/ksm/live/ → the iwasam.com/ksm API (when enabled in iwasam.json). Where a source has no value, the next one is used.</p><p><b>Rain gages</b>Up to 30 Sep 2026 23:46 the DSS record is used; after it each model gage reads the API station of the same name (RID-KU 001 ← RID-KU001 · 002 ← RID-KU002 · 003 ← RID-KU003 · 004 ← RID-KU004). “Rainfall from 7am” is cumulative since 07:00; the page turns it into 5-minute rain (differences of the cumulative value, restarting after 07:00). Steps above 150 mm/h are treated as gauge errors.</p><p><b>Changing stations</b>In the “Data from” column of the table above, any model gage can take another station. A chosen station is read from the API over the whole run window (the DSS record and telemetry files of the original station are not used). The choice is kept in this browser.</p><p><b>Rain gap filling</b>A gage without data takes the inverse-distance weighted rain (IDW, power 2) of the gages within 60 km that have data at that time, including the other API rain stations no model gage reads (coordinates from iwasam.com/ksm/api/weather-stations); when none has, rain is 0.</p><p><b>Flow gages</b>RID-KU-WL001 (Weir_KSM) and RID-KU-WL008 (Weir_TKD) from the telemetry files, Q (m3/s) every 15 minutes · RID-KU-WL006 (Weir_NPK) is closed and uses RID-KU-WL008 × 0.8.</p><p><b>Flow gap filling</b>Gaps of up to 6 hours with data on both sides are interpolated linearly; longer gaps and the time after the latest reading take the simulated flow times a ratio (observed ÷ simulated over the 24 h next to the gap), blended from one side to the other; with data on one side only the ratio fades back to 1 (about halfway in 2 days). “Export flow CSV” on an element adds the filled flow and the method used.</p><p><b>Updating data</b>The page reads the iwasam.com/ksm API itself (rain: api/weather/station, flow: api/water/station; -999 is missing): at first only the time after the DSS/CSV data, then only the latest day on each update. Otherwise, download CSV files from the telemetry system and drop them on this page (this computer only), or for everyone: run <code>node tools/update_live.js file.csv …</code> and commit web/data/ksm/live.</p>',
       liveTitle: 'Rainfall and flow · auto-update',
       liveHint: (a, b) => `Last run ${a} · next update ${b}`,
       liveHintOff: (a) => `Last run ${a} · auto-update off`,
@@ -321,7 +337,7 @@
       fetching: 'Fetching rainfall and flow…', loadingCfg: 'Loading iWASAM…',
       thGage: 'Model gage', thStation: 'Data from', thKind: 'Type', thLast: 'Latest real data', thReal: 'Real data', thFilled: 'Filled', thStrip: 'Data coverage in the run window',
       rain: 'Rain', flow: 'Flow',
-      lgReal: 'Real data', lgIdw: 'Filled from nearby gages (IDW)', lgZero: 'No data, rain taken as 0', lgInterp: 'Short gap, linear', lgSim: 'Simulated flow used',
+      lgReal: 'Real data', lgIdw: 'Filled from nearby gages (IDW)', lgZero: 'No data, rain taken as 0', lgInterp: 'Short gap, linear', lgSim: 'Simulated flow, scaled to meet the observed flow',
       filledRain: (idw, zero) => `IDW ${idw} · zero ${zero}`, filledFlow: (ip, sim) => `linear ${ip} · simulated ${sim}`,
       derived: (g, k) => `= ${g} × ${k}`,
       srcNames: { 1: 'DSS', 2: 'CSV', 3: 'API', 4: 'imported' },
@@ -542,11 +558,12 @@
   function hookAfterRun() {
     FILL = {};
     const OUT = A.OUT; if (!OUT) return;
-    const maxSteps = Math.round(CFG.fill.flowInterpHours * 60 / OUT.control.dtMin);
+    const per = (h) => Math.round(h * 60 / OUT.control.dtMin), maxSteps = per(CFG.fill.flowInterpHours);
+    const fopt = { ratioSteps: per(CFG.fill.flowRatioHours ?? 24), decaySteps: CFG.fill.flowRatioFadeHours ? per(CFG.fill.flowRatioFadeHours) : Infinity };
     for (const [name, r] of Object.entries(OUT.results)) {
       const ob = r.observed;
       if (!ob || !ob.values) continue;
-      const f = fillFlow(ob.values, r.outflow, maxSteps);
+      const f = fillFlow(ob.values, r.outflow, maxSteps, fopt);
       if (f.how.some(h => h)) FILL[name] = { ...f, gage: ob.gage };
     }
     MEMO = {};

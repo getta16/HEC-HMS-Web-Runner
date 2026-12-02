@@ -5,7 +5,7 @@
   "refreshMinutes": 15,
   "rainStep": 5,
   "priority": ["drop", "dss", "csv", "api"],
-  "fill": { "idwPower": 2, "flowInterpHours": 6, "rainMaxPerHour": 150, "resetHour": 7, "rainShiftMinutes": 0, "idwMaxKm": 60, "donors": true },
+  "fill": { "idwPower": 2, "flowInterpHours": 6, "rainMaxPerHour": 150, "resetHour": 7, "rainShiftMinutes": 0, "idwMaxKm": 60, "flowRatioHours": 24, "flowRatioFadeHours": 72, "donors": true },
   "_switchAt": "Local time. Up to it a gage uses its DSS record; after it, the API of its station (same name as the gage). Empty: DSS wherever it has values.",
   "switchAt": "2026-09-30 23:46",
   "gages": {

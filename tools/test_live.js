@@ -106,4 +106,14 @@ ok('flow fill: short gap linear, long gap and tail simulated', () => {
   assert.deepStrictEqual(Array.from(f.how), [0, S.INTERP, 0, 0, S.SIM, S.SIM, S.SIM, 0, S.SIM]);
 });
 
+ok('flow fill: long gap takes the simulated flow scaled to the observed flow, the tail fades back to 1', () => {
+  // observed is twice the simulated flow before the gap and equal after it; then a tail with no data
+  const obs = [4, 4, NaN, NaN, NaN, 5, 5, NaN, NaN], sim = [2, 2, 3, 3, 3, 5, 5, 6, 6];
+  const f = L.fillFlow(obs, sim, 1, { ratioSteps: 2, decaySteps: 1 });
+  assert.deepStrictEqual(Array.from(f.values.slice(2, 5)).map(v => +v.toFixed(3)), [3 * 1.75, 3 * 1.5, 3 * 1.25]);
+  assert.strictEqual(f.values[7], 6, 'ratio 1 after the gap stays 1');
+  const g = L.fillFlow([4, 4, NaN, NaN], [2, 2, 3, 3], 1, { ratioSteps: 2, decaySteps: 1 });
+  assert.ok(Math.abs(g.values[2] - 3 * (1 + Math.exp(-1))) < 1e-9 && g.values[3] < g.values[2], 'tail ratio fades: ' + Array.from(g.values));
+});
+
 console.log(`${n} checks passed`);
