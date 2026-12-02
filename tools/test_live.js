@@ -85,6 +85,20 @@ ok('merge by priority and IDW fill', () => {
   assert.deepStrictEqual([f[1].values[0], f[1].src[0]], [4, S.CSV]);
 });
 
+ok('IDW fill: donor stations lend rain without being filled, far gages are left out', () => {
+  const S = L.SRC;
+  const f = L.fillRain([
+    { name: 'a', values: [NaN], src: [0], coord: [16.40, 99.40] },
+    { name: 'b', values: [NaN], src: [0], coord: [16.20, 99.40] },
+    { name: 'near-a', donor: true, values: [10], src: [S.API], coord: [16.41, 99.40] },
+    { name: 'near-b', donor: true, values: [2], src: [S.API], coord: [16.21, 99.40] },
+    { name: 'silent', donor: true, values: [NaN], src: [0], coord: [16.30, 99.40] },
+    { name: 'far', donor: true, values: [100], src: [S.API], coord: [14.0, 99.9] },
+  ], 2, 60);
+  assert.ok(f[0].values[0] > 9 && f[1].values[0] < 3, 'each gage follows its own nearby station: ' + f[0].values[0] + ', ' + f[1].values[0]);
+  assert.ok(isNaN(f[4].values[0]) && f[4].src[0] === 0, 'a donor is not filled');
+});
+
 ok('flow fill: short gap linear, long gap and tail simulated', () => {
   const S = L.SRC, obs = [1, NaN, 3, 3, NaN, NaN, NaN, 5, NaN], sim = [0, 0, 0, 0, 7, 7, 7, 0, 9];
   const f = L.fillFlow(obs, sim, 2);
