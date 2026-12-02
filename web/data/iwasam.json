@@ -17,6 +17,9 @@
   "_stations": "Stations offered in the 'Data from' menu of the live table (codes that answer on the API). An entry is a code or { code, label }. A gage given another station reads only that station from the API; its DSS record and CSV files belong to its own station and are skipped.",
   "stations": {
     "rain": [
+      "RID-KU001",
+      "RID-KU002",
+      "RID-KU003",
       "RID-KU004",
       "RID-KU005",
       "RID-KU006",
