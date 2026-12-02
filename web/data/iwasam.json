@@ -6,11 +6,13 @@
   "rainStep": 5,
   "priority": ["drop", "dss", "csv", "api"],
   "fill": { "idwPower": 2, "flowInterpHours": 6, "rainMaxPerHour": 150, "resetHour": 7, "rainShiftMinutes": 0 },
+  "_switchAt": "Local time. Up to it a gage uses its DSS record; after it, the API of its station (same name as the gage). Empty: DSS wherever it has values.",
+  "switchAt": "2026-09-30 23:46",
   "gages": {
-    "RID-KU 001": { "kind": "rain", "station": "RID-KU030", "label": "คลองน้ำไหล", "csv": ["live/RID-KU030.csv"] },
-    "RID-KU 002": { "kind": "rain", "station": "RID-KU033", "label": "หินชะโงก", "csv": ["live/RID-KU033.csv"] },
-    "RID-KU 003": { "kind": "rain", "station": "RID-KU040", "label": "เทพนคร", "csv": ["live/RID-KU040.csv"] },
-    "RID-KU 004": { "kind": "rain", "station": "RID-KU045", "label": "อบต.เนินสว่าง", "csv": ["live/RID-KU045.csv"] },
+    "RID-KU 001": { "kind": "rain", "station": "RID-KU001" },
+    "RID-KU 002": { "kind": "rain", "station": "RID-KU002" },
+    "RID-KU 003": { "kind": "rain", "station": "RID-KU003" },
+    "RID-KU 004": { "kind": "rain", "station": "RID-KU004" },
     "RID-KU-WL001": { "kind": "flow", "station": "RID-KU-WL001", "csv": ["live/RID-KU-WL001.csv"] },
     "RID-KU-WL008": { "kind": "flow", "station": "RID-KU-WL008", "csv": ["live/RID-KU-WL008.csv"] }
   },
