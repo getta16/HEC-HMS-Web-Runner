@@ -1629,7 +1629,7 @@
     return {
       route: p['Route'], curve: p['Routing Curve'], initialElevation: num(p['Initial Elevation']), initialStorage: num(p['Initial Storage']), adaptive: !/^off$/i.test(p['Adaptive Control'] || 'On'),
       tables: { 'Elevation-Storage': p['Elevation-Storage Table'], 'Elevation-Area': p['Elevation-Area Table'], 'Storage-Outflow': p['Storage-Outflow Table'], 'Elevation-Outflow': p['Elevation-Outflow Table'] },
-      primary: p['Primary Table'] || '', initialOutflow: num(p['Initial Outflow']), initialEqualsInflow: /^yes$/i.test(p['Initial Outflow Equals Inflow'] || ''),
+      primary: p['Primary Table'] || '', outflowGage: p['Outflow Gage Name'] || '', initialOutflow: num(p['Initial Outflow']), initialEqualsInflow: /^yes$/i.test(p['Initial Outflow Equals Inflow'] || ''),
       tailwater: [p['Main Tailwater Condition'], p['Auxiliary Tailwater Condition']], tailwaterGage: p['Main Tailwater Stage Gage Name'], evaporation: p['Evaporation Method'], structures,
     };
   }
@@ -2237,28 +2237,32 @@
     }
     return { outflow, storage, elevation: elevation || undefined };
   }
+  // As HEC-HMS's buffered gage reader: the gage is sampled at run-interval points of a buffer
+  // grid (each gage value holding over the interval ending at its stamp) and interpolated
+  // linearly in between; the grid starts one interval before the query that (re)fills it.
+  function gageSampler(gages, gname, dtMin) {
+    const gg = gages && gages[gname];
+    if (!gg || !gg.values) throw new Error(gg && gg.error || msg('noGage', gname));
+    const step = gg.interval * 60000;
+    const at = (t) => gg.values[Math.min(gg.values.length - 1, Math.max(0, Math.ceil((t - gg.start) / step - 1e-9) - 1))];
+    const dt = dtMin * 60000;
+    let g0 = null, g1 = null;
+    return (t) => {
+      if (g0 === null || g0 > t || g1 < t) { g0 = t - dt; g1 = g0 + 2880 * dt; }
+      const x = Math.round((t - g0) / 1000) / (dt / 1000), k = Math.floor(x), fr = x - k, v0 = at(g0 + k * dt);
+      return fr > 0 ? v0 + fr * (at(g0 + (k + 1) * dt) - v0) : v0;
+    };
+  }
   function reservoirRoute(inflow, res, pdata, dtMin, u, name, times, gages) {
     if (/^modified puls$/i.test(res.route || '')) return pulsReservoir(inflow, res, pdata, dtMin, u, name);
-    if (!/controlled outflow|outflow structures/i.test(res.route || '')) throw new Error(msg('unsupported', 'Reservoir Route', res.route));
+    const specified = /^specified outflow$/i.test(res.route || '');
+    if (!specified && !/controlled outflow|outflow structures/i.test(res.route || '')) throw new Error(msg('unsupported', 'Reservoir Route', res.route));
     if (res.tailwater[1] && !/^none$/i.test(res.tailwater[1])) throw new Error(msg('unsupported', 'Auxiliary Tailwater', res.tailwater[1]));
     if (res.evaporation && !/zero evaporation|none/i.test(res.evaporation)) throw new Error(msg('unsupported', 'Evaporation Method', res.evaporation));
     let twAt = () => undefined;
     if (res.tailwater[0] && !/^none$/i.test(res.tailwater[0])) {
       if (!/^specified stage$/i.test(res.tailwater[0])) throw new Error(msg('unsupported', 'Tailwater', res.tailwater[0]));
-      const gg = gages && gages[res.tailwaterGage];
-      if (!gg || !gg.values) throw new Error(gg && gg.error || msg('noGage', res.tailwaterGage));
-      const step = gg.interval * 60000;
-      // As HEC-HMS's buffered reader: the gage is sampled at run-interval points of a buffer
-      // grid (each gage value holding over the interval ending at its stamp) and interpolated
-      // linearly in between; the grid starts one interval before the query that (re)fills it.
-      const at = (t) => gg.values[Math.min(gg.values.length - 1, Math.max(0, Math.ceil((t - gg.start) / step - 1e-9) - 1))];
-      const dt = dtMin * 60000;
-      let g0 = null, g1 = null;
-      twAt = (t) => {
-        if (g0 === null || g0 > t || g1 < t) { g0 = t - dt; g1 = g0 + 2880 * dt; }
-        const x = Math.round((t - g0) / 1000) / (dt / 1000), k = Math.floor(x), fr = x - k, v0 = at(g0 + k * dt);
-        return fr > 0 ? v0 + fr * (at(g0 + (k + 1) * dt) - v0) : v0;
-      };
+      twAt = gageSampler(gages, res.tailwaterGage, dtMin);
     }
     const tbl = (type) => {
       const t = pdata && pdata[tableKey(type, res.tables[type])];
@@ -2277,6 +2281,26 @@
       for (let i = 1; i < t.x.length; i++) { const a1 = t.y[i - 1] * af, a2 = t.y[i] * af; stor.push(stor[i - 1] + (t.x[i] - t.x[i - 1]) / 3 * (a1 + a2 + Math.sqrt(a1 * a2))); }
       unit = u.metric ? { f: 1000, label: 'THOU M3' } : { f: 43560, label: 'AC-FT' };
     } else throw new Error(msg('unsupported', 'Routing Curve', res.curve));
+    if (specified) {
+      // HEC-HMS 4.13 (basin.i.ad): outflow read from the gage, storage by continuity
+      // S += Δt/2·(I₁ + I₂ − O₁ − O₂), elevation from the storage curve.
+      const fs = (u.metric ? 1 : 0.028316846592), fq = u.metric ? 1 : 0.028316846592, fe = u.metric ? 1 : 0.3048;
+      const E = elevs.map(e => e * fe), Sv = stor.map(v => v * fs), qAt = gageSampler(gages, res.outflowGage, dtMin);
+      let S0;
+      if (!isNaN(res.initialElevation)) S0 = lerp(res.initialElevation * fe, E, Sv);
+      else if (!isNaN(res.initialStorage)) S0 = res.initialStorage * unit.f * fs;
+      else S0 = Sv[0];
+      const n = inflow.length, outflow = new Float64Array(n), storage = new Float64Array(n), elevation = new Float64Array(n), half = 30 * dtMin;
+      const q = (i) => { const v = qAt(times[i]); return isNaN(v) ? 0 : v * fq; };
+      let S = S0, qPrev = q(0);
+      outflow[0] = qPrev / fq; storage[0] = S / fs / unit.f; elevation[0] = lerp(S, Sv, E) / fe;
+      for (let i = 1; i < n; i++) {
+        const qi = q(i);
+        S += half * (Math.max(0, inflow[i - 1]) * fq + Math.max(0, inflow[i]) * fq - qPrev - qi);
+        outflow[i] = qi / fq; storage[i] = S / fs / unit.f; elevation[i] = lerp(S, Sv, E) / fe; qPrev = qi;
+      }
+      return { outflow, storage, elevation };
+    }
     const flows = res.structures.map(st => structureFlow(st, u, pdata)), pumps = flows.filter(f => f.update);
     // HEC-HMS 4.13 scheme (SI inside): each interval is split into whole-second sub-steps; every
     // sub-step solves (S(E) − S0)/h − Ī + (O(E) + O0)/2 = 0 for the pool elevation E, with Ī
