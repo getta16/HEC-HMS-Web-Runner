@@ -94,7 +94,7 @@ try { const t = localStorage.getItem('hms-theme'); if (t === 'dark' || t === 'li
 
   <section class="main">
     <div class="panel net-panel">
-      <div class="panel-head net-head"><h2 data-i18n="netTitle"></h2><button type="button" class="switch" id="net-mode" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="listView"></span></button><span class="hint" id="net-hint"></span></div>
+      <div class="panel-head net-head"><h2 data-i18n="netTitle"></h2><button type="button" class="switch" id="net-mode" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="listView"></span></button><button type="button" class="switch" id="net-map" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="mapView"></span></button><span class="hint" id="net-hint"></span></div>
       <div class="net-box" id="net-box">
         <svg id="net" role="img" aria-label="Basin network"></svg>
         <div class="zoom-ctl">
@@ -104,6 +104,11 @@ try { const t = localStorage.getItem('hms-theme'); if (t === 'dark' || t === 'li
           <button type="button" id="z-fit" data-i18n-title="zFit" aria-pressed="false">⤢</button>
         </div>
         <span class="zoom-lvl" id="z-lvl"></span>
+      </div>
+      <div class="map-wrap" id="map-wrap" hidden>
+        <div class="map" id="map" role="application" aria-label="Basin map"></div>
+        <div class="map-msg" id="map-msg" hidden></div>
+        <div class="legend map-legend" id="map-legend"></div>
       </div>
       <div class="net-list" id="net-list" hidden>
         <div class="list-tools">
@@ -162,6 +167,7 @@ try { const t = localStorage.getItem('hms-theme'); if (t === 'dark' || t === 'li
 </div>
 
 <script src="engine.js"></script>
+<script src="gis.js"></script>
 <script src="live.js"></script>
 <script src="app.js"></script>
 </body>

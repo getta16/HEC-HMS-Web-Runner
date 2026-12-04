@@ -22,6 +22,7 @@
       fitRain: 'ใช้ช่วงข้อมูลฝนทั้งหมด', revertCtl: 'คืนค่า control ตามไฟล์',
       ctlHint: 'ค่าที่แก้จะมีผลเมื่อกด “รันแบบจำลอง” ไฟล์ .control ด้านล่างจะเปลี่ยนตามค่าที่แก้',
       dropHere: 'ลากไฟล์หรือโฟลเดอร์โปรเจกต์ HEC-HMS มาวางที่นี่',
+      mapView: 'แผนที่', mapHint: 'คลิกลุ่มน้ำย่อยหรือ element เพื่อดูกราฟ · ลากเพื่อเลื่อน · ล้อเมาส์เพื่อซูม', mapNoCrs: 'basin model นี้ไม่มีระบบพิกัด (Coordinate System) จึงวางลงบนแผนที่ไม่ได้', mapBadCrs: (n) => `ยังไม่รองรับระบบพิกัด ${n}`, mapLoading: 'กำลังโหลดแผนที่…', mapFail: (m) => 'โหลดแผนที่ไม่ได้: ' + m, mapNoGeo: 'ไม่มีไฟล์ .sqlite ของ basin จึงแสดงเฉพาะตำแหน่ง element', mapDepth: (u) => `ความลึกน้ำท่า (${u})`, mapRunFirst: 'กด “รันโมเดล” เพื่อระบายสีลุ่มน้ำย่อยตามความลึกน้ำท่า', mapStreet: 'แผนที่ถนน', mapSat: 'ภาพดาวเทียม', mapTopo: 'ภูมิประเทศ', mapNone: 'ไม่มีพื้นหลัง',
       netTitle: 'โครงข่ายลุ่มน้ำ', netHint: 'คลิก element เพื่อดูกราฟ · ล้อเมาส์/ลากเพื่อซูมและเลื่อน · ดับเบิลคลิกเพื่อซูมเข้า element',
       listView: 'แสดงเป็นรายการ', listHint: 'พิมพ์ชื่อเพื่อค้นหา · กรองตามชนิด · เรียงลำดับ · คลิกหรือกด ↑ ↓ เพื่อดูกราฟ',
       listSearch: 'ค้นหาชื่อ element…', listKind: 'กรองตามชนิด', listSort: 'เรียงลำดับ', listAll: (n) => `ทุกชนิด (${n})`,
@@ -128,6 +129,7 @@
       fitRain: 'Use full rainfall period', revertCtl: 'Reset control to file',
       ctlHint: 'Changes take effect when you press “Run model”. The .control file below reflects your edits.',
       dropHere: 'Drag HEC-HMS project files or a folder here',
+      mapView: 'Map', mapHint: 'Click a subbasin or element to see its graph · drag to pan · wheel to zoom', mapNoCrs: 'This basin model has no coordinate system, so it cannot be placed on a map', mapBadCrs: (n) => `Coordinate system not supported yet: ${n}`, mapLoading: 'Loading the map…', mapFail: (m) => 'Could not load the map: ' + m, mapNoGeo: 'No basin .sqlite file, so only element locations are shown', mapDepth: (u) => `Runoff depth (${u})`, mapRunFirst: 'Press “Run model” to shade the subbasins by runoff depth', mapStreet: 'Streets', mapSat: 'Satellite', mapTopo: 'Topographic', mapNone: 'No basemap',
       netTitle: 'Basin network', netHint: 'Click an element to see its graph · wheel/drag to zoom and pan · double-click to zoom to an element',
       listView: 'List view', listHint: 'Type to search · filter by kind · sort · click or press ↑ ↓ to see the graph',
       listSearch: 'Search element name…', listKind: 'Filter by kind', listSort: 'Sort by', listAll: (n) => `All kinds (${n})`,
@@ -268,9 +270,10 @@
   function showError(msg) { const e = $('err'); if (!msg) { e.hidden = true; return; } e.innerHTML = `<span>✕</span><span><b>${esc(t('errTitle'))}</b> ${esc(msg)}</span>`; e.hidden = false; }
 
   function buildProject(files) {
-    const texts = {}, dss = {}, dssNames = [];
+    const texts = {}, dss = {}, dssNames = [], geo = {};
     for (const f of files) {
-      if (f.buf) { try { dss[lc(f.name)] = H.readDss(f.buf); } catch (e) { dss[lc(f.name)] = { error: e.message, records: [] }; } dssNames.push(f.name); }
+      if (f.buf && /\.sqlite$/i.test(f.name)) { geo[lc(f.name)] = f.buf; dssNames.push(f.name); } // basin geometry, not DSS
+      else if (f.buf) { try { dss[lc(f.name)] = H.readDss(f.buf); } catch (e) { dss[lc(f.name)] = { error: e.message, records: [] }; } dssNames.push(f.name); }
       else texts[f.name] = f.text;
     }
     const find = (re) => Object.keys(texts).filter(n => re.test(n));
@@ -286,7 +289,7 @@
     for (const n of find(/\.run$/i)) runs = runs.concat(H.readRuns(texts[n]));
     const results = {};
     for (const n of find(/\.results$/i)) { try { const r = H.readResults(texts[n]); if (r.run) results[r.run] = r; } catch (_) {} }
-    return { name: pr.name || (hmsName ? hmsName.replace(/\.hms$/i, '') : ''), hmsName, texts, dss, dssNames, pr, fileOf, runs, results };
+    return { name: pr.name || (hmsName ? hmsName.replace(/\.hms$/i, '') : ''), hmsName, texts, dss, dssNames, geo, pr, fileOf, runs, results };
   }
   const getDss = (f) => { if (!f || !P) return null; const d = P.dss[lc(base(f))]; return d && !d.error ? d : null; };
 
@@ -603,7 +606,7 @@
     const files = [];
     for (const f of list) {
       const name = base(f.webkitRelativePath || f.name);
-      if (/\.dss$/i.test(name)) { if (f.size < 200 * 1024 * 1024) files.push({ name, buf: await f.arrayBuffer() }); }
+      if (/\.(dss|sqlite)$/i.test(name)) { if (f.size < 200 * 1024 * 1024) files.push({ name, buf: await f.arrayBuffer() }); }
       else if (TEXT_EXT.test(name)) files.push({ name, text: await f.text() });
       else if ((!/\.[^.]+$/.test(name) || /\.mod$/i.test(name)) && f.size < 20 * 1024 * 1024) { // grid-cell file
         const text = await f.text();
@@ -727,6 +730,7 @@
     svg.setAttribute('viewBox', `0 0 ${W} ${Hh}`);
     applyView();
     $('net-unit').textContent = OUT ? t('netUnit', OUT.u.flow) : '';
+    if (NM.on) renderMap();
   }
   // semantic zoom: element positions spread with the zoom, shapes and labels keep their size
   function applyView() {
@@ -809,7 +813,164 @@
   if (window.ResizeObserver) new ResizeObserver(() => { cancelAnimationFrame(netRz); netRz = requestAnimationFrame(renderNet); }).observe($('net-box'));
   $('net').addEventListener('click', (ev) => { if (dragMoved) { dragMoved = false; return; } const g = ev.target.closest('.node'); if (g) select(g.dataset.name); });
   $('net').addEventListener('keydown', (ev) => { const g = ev.target.closest('.node'); if (g && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); select(g.dataset.name); } });
-  function select(name) { selected = name; renderNet(); renderSelected(); renderParams(); renderTable(); }
+  function select(name) { selected = name; renderNet(); renderSelected(); renderParams(); renderTable(); if (NM.on) mapFocus(name); }
+
+  // ---------- network · map view ----------
+  // Subbasin polygons and reach lines from the basin's .sqlite (as HEC-HMS keeps them), element
+  // locations from the .basin canvas coordinates, all reprojected from the basin's coordinate
+  // system onto a web basemap (Leaflet, loaded on first use). After a run, subbasins are shaded
+  // by runoff depth (one-hue blue ramp) and reach lines are drawn wider for larger peaks.
+  const NM = { on: store.get('hms-netview') === 'map', map: null, key: '', layers: {}, base: store.get('hms-basemap') || 'street', loading: null };
+  const DEPTH_RAMP = ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'];
+  const geoCache = new Map();
+  function geoOf(name) {
+    const buf = P && P.geo[lc(base(name))];
+    if (!buf) return null;
+    if (!geoCache.has(buf)) geoCache.set(buf, window.HmsGis.readBasinGeometry(new Uint8Array(buf)));
+    return geoCache.get(buf);
+  }
+  function ensureLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (NM.loading) return NM.loading;
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(css);
+    NM.loading = new Promise((ok, fail) => {
+      const s = document.createElement('script'); s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      s.onload = ok; s.onerror = () => { NM.loading = null; fail(new Error('leaflet.js')); }; document.head.appendChild(s);
+    });
+    return NM.loading;
+  }
+  const BASEMAPS = {
+    street: () => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }),
+    sat: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri, Maxar, Earthstar Geographics' }),
+    topo: () => L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '&copy; OpenStreetMap, SRTM · OpenTopoMap' }),
+    none: () => null,
+  };
+  const mapMsg = (m) => { const e = $('map-msg'); e.textContent = m || ''; e.hidden = !m; };
+  // the basin's geometry in lon/lat: { proj, polys: {name: [[lat,lon]…]…}, lines, points }
+  function basinGeo() {
+    const blocks = S && S.blocks; if (!blocks) return null;
+    const sp = blocks.find(b => b.kind === 'Basin Spatial Properties'), wkt = sp && sp.props['Coordinate System'];
+    if (!wkt) return { error: t('mapNoCrs') };
+    const proj = window.HmsGis.projection(wkt);
+    if (!proj) return { error: t('mapBadCrs', (/^\s*PROJCS\["([^"]+)"/.exec(wkt) || [])[1] || '?') };
+    const ll = ([x, y]) => { const [lon, lat] = proj.inverse(x, y); return [lat, lon]; };
+    const els = H.readBasin(H.writeHms(blocks)).elements;
+    const file = (els.map(e => e.block.props['File']).find(f => /\.sqlite$/i.test(f || '')) || (S.basinFile || '').replace(/\.basin$/i, '.sqlite'));
+    let g = null;
+    try { g = geoOf(file); } catch (_) { g = null; }
+    const polys = {}, lines = {};
+    if (g) {
+      for (const f of [...(g.subbasin2d || []), ...(g.subbasin || []), ...(g.reservoir2d || [])]) if (f.geom.polygons.length && f.name) polys[f.name] = f.geom.polygons.map(p => p.map(r => r.map(ll)));
+      for (const f of [...(g.reach2d || []), ...(g.reach || [])]) if (f.geom.lines.length && f.name) lines[f.name] = f.geom.lines.map(l => l.map(ll));
+    }
+    const points = {};
+    for (const e of els) {
+      const p = e.block.props;
+      if (!isNaN(e.x)) points[e.name] = ll([e.x, e.y]);
+      if (e.kind === 'Reach' && !lines[e.name] && p['From Canvas X'] && !isNaN(e.x)) lines[e.name] = [[ll([+p['From Canvas X'], +p['From Canvas Y']]), ll([e.x, e.y])]];
+    }
+    return { els, polys, lines, points, hasGeo: !!g, key: (S.basinFile || '') + '|' + file + '|' + els.length };
+  }
+  async function renderMap() {
+    if (!NM.on || !S) return;
+    const G = basinGeo();
+    if (!G) return;
+    if (G.error) { mapMsg(G.error); if (NM.map) { NM.map.remove(); NM.map = null; NM.key = ''; } return; }
+    try { mapMsg(window.L ? '' : t('mapLoading')); await ensureLeaflet(); } catch (e) { mapMsg(t('mapFail', e.message)); return; }
+    if (!NM.on) return;
+    if (!NM.map) {
+      NM.map = L.map('map', { zoomControl: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 120 });
+      NM.map.attributionControl.setPrefix(false);
+      NM.map.setView([0, 0], 2);
+      const ctl = L.control({ position: 'bottomleft' });
+      ctl.onAdd = () => { const d = L.DomUtil.create('div', 'map-base'); L.DomEvent.disableClickPropagation(d); return d; };
+      ctl.addTo(NM.map);
+      NM.key = '';
+    }
+    setBasemap(NM.base);
+    if (G.key !== NM.key) buildMapLayers(G);
+    styleMap();
+    mapMsg(G.hasGeo ? '' : t('mapNoGeo'));
+    setTimeout(() => { if (!NM.map) return; NM.map.invalidateSize(); if (NM.fit) { NM.map.fitBounds(NM.fit, { padding: [16, 16] }); NM.fit = null; } }, 0);
+  }
+  function setBasemap(k) {
+    NM.base = BASEMAPS[k] ? k : 'street'; store.set('hms-basemap', NM.base);
+    if (NM.tiles) { NM.map.removeLayer(NM.tiles); NM.tiles = null; }
+    const l = BASEMAPS[NM.base](); if (l) { NM.tiles = l.addTo(NM.map); l.bringToBack(); }
+    const box = document.querySelector('.map-base');
+    if (box) box.innerHTML = ['street', 'sat', 'topo', 'none'].map(b => `<button type="button" data-base="${b}" aria-pressed="${b === NM.base}">${esc(t({ street: 'mapStreet', sat: 'mapSat', topo: 'mapTopo', none: 'mapNone' }[b]))}</button>`).join('');
+    $('map').classList.toggle('no-base', NM.base === 'none');
+  }
+  function buildMapLayers(G) {
+    for (const l of Object.values(NM.layers)) NM.map.removeLayer(l);
+    NM.layers = {}; NM.key = G.key; NM.G = G;
+    const all = [];
+    const click = (name) => (ev) => { L.DomEvent.stopPropagation(ev); select(name); };
+    for (const e of G.els) {
+      let lyr = null;
+      if (e.kind === 'Subbasin' && G.polys[e.name]) lyr = L.polygon(G.polys[e.name], { weight: 1, fillOpacity: 0.55 });
+      else if (G.polys[e.name]) lyr = L.polygon(G.polys[e.name], { weight: 1, fillOpacity: 0.4 });
+      else if (e.kind === 'Reach' && G.lines[e.name]) lyr = L.polyline(G.lines[e.name], { weight: 3 });
+      else if (G.points[e.name]) lyr = L.circleMarker(G.points[e.name], { radius: e.kind === 'Subbasin' ? 6 : 5, weight: 2, fillOpacity: 1 });
+      if (!lyr) continue;
+      lyr.on('click', click(e.name));
+      lyr.bindTooltip('', { sticky: true, direction: 'top', className: 'map-tip' });
+      NM.layers[e.name] = lyr.addTo(NM.map);
+      all.push(lyr);
+    }
+    // non-subbasin points on top of the polygons and lines
+    NM.fit = all.length ? L.featureGroup(all).getBounds() : null;
+  }
+  function styleMap() {
+    if (!NM.map || !NM.G) return;
+    const R = OUT && OUT.basinSnap === JSON.stringify(S.blocks.map(b => b.props)) ? OUT.results : (OUT ? OUT.results : null), u = OUT ? OUT.u : null;
+    const css = getComputedStyle(document.documentElement), ink = css.getPropertyValue('--ink').trim(), accent = css.getPropertyValue('--accent').trim(), surf = css.getPropertyValue('--surface').trim(), line = css.getPropertyValue('--ink-2').trim();
+    // runoff depth classes: quantile breaks over the subbasins of this run
+    const depths = R ? NM.G.els.filter(e => e.kind === 'Subbasin' && R[e.name]).map(e => R[e.name].stats.depth).filter(v => v >= 0).sort((a, b) => a - b) : [];
+    const breaks = depths.length ? [1, 2, 3, 4].map(k => depths[Math.min(depths.length - 1, Math.floor(k * depths.length / 5))]) : [];
+    const cls = (v) => { let k = 0; while (k < breaks.length && v > breaks[k]) k++; return k; };
+    const peaks = R ? NM.G.els.filter(e => e.kind === 'Reach' && R[e.name]).map(e => R[e.name].stats.peak) : [], pMax = Math.max(1e-9, ...peaks);
+    for (const e of NM.G.els) {
+      const l = NM.layers[e.name]; if (!l) continue;
+      const r = R && R[e.name], sel = e.name === selected;
+      if (l instanceof L.Polygon) {
+        const fill = r && depths.length ? DEPTH_RAMP[cls(r.stats.depth)] : surf;
+        l.setStyle({ color: sel ? accent : line, weight: sel ? 3 : 1, fillColor: fill, fillOpacity: r ? 0.7 : 0.35 });
+        if (sel) l.bringToFront();
+      } else if (l instanceof L.CircleMarker) {
+        l.setStyle({ color: sel ? accent : surf, fillColor: sel ? accent : ink, weight: 2, radius: sel ? 8 : 5 });
+      } else {
+        const w = r ? 2 + 6 * Math.sqrt(Math.max(0, r.stats.peak) / pMax) : 3;
+        l.setStyle({ color: sel ? accent : '#1757ac', weight: sel ? w + 2 : w, opacity: 0.9 });
+      }
+      const k = (t('kind') || {})[e.kind] || e.kind;
+      let tip = `<b>${esc(e.name)}</b> · ${esc(k)}`;
+      if (r) { tip += `<br>${esc(t('thPeak', u.flow))} ${fAuto(r.stats.peak)}`; if (e.kind === 'Subbasin' && r.stats.depth != null) tip += `<br>${esc(t('mapDepth', u.depth))} ${fAuto(r.stats.depth)}`; }
+      l.setTooltipContent(tip);
+    }
+    for (const e of NM.G.els) { const l = NM.layers[e.name]; if (l instanceof L.Polyline && !(l instanceof L.Polygon)) l.bringToFront(); }
+    for (const e of NM.G.els) { const l = NM.layers[e.name]; if (l instanceof L.CircleMarker) l.bringToFront(); }
+    // legend
+    let h = '';
+    if (depths.length) {
+      const f = (v) => fAuto(v), edges = [depths[0], ...breaks, depths[depths.length - 1]];
+      h = `<span class="map-leg-t">${esc(t('mapDepth', u.depth))}</span>` + DEPTH_RAMP.map((c, i) => `<span class="map-leg-i"><span class="swatch" style="background:${c}"></span>${f(edges[i])}–${f(edges[i + 1])}</span>`).join('');
+    } else if (NM.G.els.some(e => e.kind === 'Subbasin' && NM.layers[e.name] instanceof L.Polygon)) h = `<span class="hint">${esc(t('mapRunFirst'))}</span>`;
+    $('map-legend').innerHTML = h;
+  }
+  function mapFocus(name) {
+    if (!NM.map) return;
+    styleMap();
+    const l = NM.layers[name]; if (!l) return;
+    const b = l.getBounds ? l.getBounds() : L.latLngBounds([l.getLatLng(), l.getLatLng()]);
+    if (!NM.map.getBounds().contains(b)) { if (l.getBounds) NM.map.fitBounds(b, { maxZoom: NM.map.getZoom(), padding: [24, 24] }); else NM.map.panTo(l.getLatLng()); }
+  }
+  $('map-wrap').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-base]'); if (b) setBasemap(b.dataset.base); });
+  $('net-map').addEventListener('click', () => {
+    NM.on = !NM.on; if (NM.on) NL.list = false;
+    store.set('hms-netview', NM.on ? 'map' : 'net'); syncNetMode();
+    if (NM.on) renderMap();
+  });
 
   // ---------- network · list view ----------
   // the switch in the panel head swaps the diagram for a searchable, filterable, sortable list; picking a row shows its graph
@@ -818,8 +979,12 @@
   // the list sits over the diagram's place (which stays laid out but invisible), so the panel keeps the same size
   function syncNetMode() {
     $('net-mode').setAttribute('aria-checked', NL.list);
+    if (NL.list) NM.on = false;
+    $('net-map').setAttribute('aria-checked', NM.on);
     document.querySelector('.net-panel').classList.toggle('as-list', NL.list); $('net-list').hidden = !NL.list;
-    $('net-hint').textContent = t(NL.list ? 'listHint' : 'netHint');
+    document.querySelector('.net-panel').classList.toggle('as-map', NM.on); $('map-wrap').hidden = !NM.on;
+    $('net-hint').textContent = t(NL.list ? 'listHint' : NM.on ? 'mapHint' : 'netHint');
+    if (NM.map) setTimeout(() => { if (NM.map) { NM.map.invalidateSize(); styleMap(); setBasemap(NM.base); } }, 0);
     const d = $('nl-dir'); d.textContent = NL.desc ? '↑' : '↓'; d.setAttribute('aria-pressed', NL.desc);
     d.title = t(NL.desc ? 'sortDesc' : 'sortAsc'); d.setAttribute('aria-label', d.title);
   }
@@ -895,7 +1060,7 @@
     if (names[j] !== selected) select(names[j]);
   }
   $('net-mode').addEventListener('click', () => {
-    NL.list = !NL.list; store.set('hms-netview', NL.list ? 'list' : 'net'); syncNetMode();
+    NL.list = !NL.list; if (NL.list) NM.on = false; store.set('hms-netview', NL.list ? 'list' : 'net'); syncNetMode();
     if (NL.list) renderList();
   });
   $('nl-q').addEventListener('input', () => { NL.q = $('nl-q').value; renderList(); });
@@ -1156,24 +1321,24 @@
 
   // ---------- parameter editor ----------
   // [HMS key, {th, en} label, unit key, min, max]; unit keys resolve per unit system
-  const L = (th, en) => ({ th, en });
+  const TL = (th, en) => ({ th, en });
   const PARAM_DEFS = {
-    area: [['Area', L('พื้นที่', 'Area'), 'area', 0.0001, null]],
+    area: [['Area', TL('พื้นที่', 'Area'), 'area', 0.0001, null]],
     loss: {
-      'Initial+Constant': [['Initial Loss', L('การสูญเสียช่วงแรก', 'Initial loss'), 'depth', 0, null], ['Constant Loss Rate', L('อัตราสูญเสียคงที่', 'Constant loss rate'), 'rate', 0, null], ['Percent Impervious Area', L('พื้นที่ทึบน้ำ', 'Impervious area'), '%', 0, 100]],
-      'SCS': [['Curve Number', L('Curve Number', 'Curve number'), '', 1, 100], ['Initial Abstraction', L('Initial Abstraction', 'Initial abstraction'), 'depth', 0, null], ['Percent Impervious Area', L('พื้นที่ทึบน้ำ', 'Impervious area'), '%', 0, 100]],
+      'Initial+Constant': [['Initial Loss', TL('การสูญเสียช่วงแรก', 'Initial loss'), 'depth', 0, null], ['Constant Loss Rate', TL('อัตราสูญเสียคงที่', 'Constant loss rate'), 'rate', 0, null], ['Percent Impervious Area', TL('พื้นที่ทึบน้ำ', 'Impervious area'), '%', 0, 100]],
+      'SCS': [['Curve Number', TL('Curve Number', 'Curve number'), '', 1, 100], ['Initial Abstraction', TL('Initial Abstraction', 'Initial abstraction'), 'depth', 0, null], ['Percent Impervious Area', TL('พื้นที่ทึบน้ำ', 'Impervious area'), '%', 0, 100]],
     },
     transform: {
-      'Clark': [['Time of Concentration', L('เวลารวมตัว Tc', 'Time of concentration Tc'), 'hr', 0.01, null], ['Storage Coefficient', L('สัมประสิทธิ์เก็บกัก R', 'Storage coefficient R'), 'hr', 0.01, null]],
-      'SCS': [['Lag', L('Lag time', 'Lag time'), 'min', 0.1, null]],
-      'Snyder': [['Snyder Tp', L('Lag time tp', 'Lag time tp'), 'hr', 0.01, null], ['Snyder Cp', L('สัมประสิทธิ์ peak Cp', 'Peaking coefficient Cp'), '', 0.1, 1]],
+      'Clark': [['Time of Concentration', TL('เวลารวมตัว Tc', 'Time of concentration Tc'), 'hr', 0.01, null], ['Storage Coefficient', TL('สัมประสิทธิ์เก็บกัก R', 'Storage coefficient R'), 'hr', 0.01, null]],
+      'SCS': [['Lag', TL('Lag time', 'Lag time'), 'min', 0.1, null]],
+      'Snyder': [['Snyder Tp', TL('Lag time tp', 'Lag time tp'), 'hr', 0.01, null], ['Snyder Cp', TL('สัมประสิทธิ์ peak Cp', 'Peaking coefficient Cp'), '', 0.1, 1]],
     },
-    reservoir: [['Initial Elevation', L('ระดับน้ำเริ่มต้น', 'Initial elevation'), 'elev', null, null]],
-    diversion: [['Maximum Diversion Flow', L('อัตราผันสูงสุด', 'Maximum diversion flow'), 'flow', 0, null], ['Maximum Diversion Volume', L('ปริมาตรผันสูงสุด', 'Maximum diversion volume'), 'kvol', 0, null]],
-    baseflow: { 'Recession': [['Initial Discharge', L('น้ำท่าเริ่มต้น', 'Initial discharge'), 'flow', 0, null], ['Initial Baseflow', L('น้ำท่าเริ่มต้น', 'Initial discharge'), 'flow', 0, null], ['Initial Flow/Area Ratio', L('น้ำท่าเริ่มต้นต่อพื้นที่', 'Initial flow per area'), 'fpa', 0, null], ['Recession Factor', L('ค่าคงที่การลดลง', 'Recession constant'), 'perday', 0.01, 1], ['Threshold Flow To Peak Ratio', L('threshold ต่อ peak', 'Threshold ratio to peak'), '', 0.01, 1], ['Threshold Flow', L('threshold flow', 'Threshold flow'), 'flow', 0, null]] },
+    reservoir: [['Initial Elevation', TL('ระดับน้ำเริ่มต้น', 'Initial elevation'), 'elev', null, null]],
+    diversion: [['Maximum Diversion Flow', TL('อัตราผันสูงสุด', 'Maximum diversion flow'), 'flow', 0, null], ['Maximum Diversion Volume', TL('ปริมาตรผันสูงสุด', 'Maximum diversion volume'), 'kvol', 0, null]],
+    baseflow: { 'Recession': [['Initial Discharge', TL('น้ำท่าเริ่มต้น', 'Initial discharge'), 'flow', 0, null], ['Initial Baseflow', TL('น้ำท่าเริ่มต้น', 'Initial discharge'), 'flow', 0, null], ['Initial Flow/Area Ratio', TL('น้ำท่าเริ่มต้นต่อพื้นที่', 'Initial flow per area'), 'fpa', 0, null], ['Recession Factor', TL('ค่าคงที่การลดลง', 'Recession constant'), 'perday', 0.01, 1], ['Threshold Flow To Peak Ratio', TL('threshold ต่อ peak', 'Threshold ratio to peak'), '', 0.01, 1], ['Threshold Flow', TL('threshold flow', 'Threshold flow'), 'flow', 0, null]] },
     route: {
-      'Muskingum': [['Muskingum K', L('เวลาเดินทาง K', 'Travel time K'), 'hr', 0.01, null], ['Muskingum x', L('ค่าถ่วง x', 'Weighting x'), '', 0, 0.5], ['Muskingum Steps', L('จำนวน subreach', 'Subreaches'), '', 1, 50]],
-      'Lag': [['Lag', L('Lag time', 'Lag time'), 'min', 0, null]],
+      'Muskingum': [['Muskingum K', TL('เวลาเดินทาง K', 'Travel time K'), 'hr', 0.01, null], ['Muskingum x', TL('ค่าถ่วง x', 'Weighting x'), '', 0, 0.5], ['Muskingum Steps', TL('จำนวน subreach', 'Subreaches'), '', 1, 50]],
+      'Lag': [['Lag', TL('Lag time', 'Lag time'), 'min', 0, null]],
     },
   };
   function renderParams() {
@@ -1339,6 +1504,7 @@
       if (d.error) return t('unreadable', d.error);
       return t('dssHead', d.records.length) + '\n\n' + d.records.map(r => `${r.path}\n     ${r.values ? `${r.pattern ? t('dssPat') : t('dssTs')} · ${t('dssVals', r.n)} · ${r.units} ${r.dataType}` : t('dssSkip', r.type)}`).join('\n');
     }
+    if (P.geo[lc(name)]) { try { return Object.entries(geoOf(name)).map(([k, v]) => `${k}: ${v.length}\n` + v.map(f => '     ' + f.name).join('\n')).join('\n'); } catch (e) { return t('unreadable', e.message); } }
     return P.texts[name] || '';
   }
   function isEdited(name) {
@@ -1405,7 +1571,7 @@
       const files = await Promise.all(x.files.map(async (n) => {
         const r = await fetch(`data/${x.id}/${encodeURIComponent(n)}`);
         if (!r.ok) throw new Error(t('loadFail', n, r.status));
-        return /\.dss$/i.test(n) ? { name: n, buf: await r.arrayBuffer() } : { name: n, text: await r.text() };
+        return /\.(dss|sqlite)$/i.test(n) ? { name: n, buf: await r.arrayBuffer() } : { name: n, text: await r.text() };
       }));
       openProject(files, x.gageDerive);
       if (P) { P.sample = x.id; renderProjects(); }
