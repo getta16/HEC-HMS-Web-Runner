@@ -1,6 +1,6 @@
 // Mini HEC-HMS engine: reads HEC-HMS 4.x project files (text + DSS 7) and runs
 // an event simulation in the browser or Node.
-// Loss: None, Initial+Constant, SCS Curve Number. Transform: None, User-Specified UH,
+// Loss: None, Initial+Constant, SCS Curve Number, Exponential, Green and Ampt. Transform: None, User-Specified UH,
 // Clark, SCS, Snyder (standard). Baseflow: None, Recession, Monthly Constant. Routing: None, Lag, Muskingum,
 // Modified Puls.
 // Reservoir: controlled outflow (orifice, box/circular culvert, head-discharge pump, ogee /
@@ -626,6 +626,92 @@
         loss[i] = (1 - imp) * (p[i] - e);
       }
       return { excess, loss };
+    }
+    // HEC-HMS computes these two in mm and hours; US projects are converted in and back out.
+    const k = u.metric ? 1 : 25.4;
+    const apply = (lossOf) => {
+      for (let i = 0; i < n; i++) {
+        const pv = p[i], l = lossOf(pv * k) / k;
+        loss[i] = (1 - imp) * l;
+        excess[i] = imp * pv + (1 - imp) * (pv - l);
+      }
+      return { excess, loss };
+    };
+    if (prm.method === 'Exponential') {
+      // HEC-1 LE: rate = (STRKR / RTIOL^(0.1·CUML) + DLTK)·P^ERAIN, DLTK = 0.2·DLTKR·(1 − CUML/DLTKR)²
+      const J = prm.expExponent, K = prm.expRatio, L = prm.initialLoss * k, M = 0.2 / Math.pow(25.4, J);
+      const N = prm.expStart * (u.metric ? 1 : Math.pow(25.4, 1 - J));
+      let G = 0;
+      return apply((pv) => {
+        if (!(pv > 0)) return 0;
+        let c = N / Math.pow(K, 0.1 * G / k);
+        if (G < L) c += Math.pow(1 - G / L, 2) * M * L;
+        const l = Math.min(pv, dtH * c * Math.pow(pv / dtH, J));
+        G += l;
+        return l;
+      });
+    }
+    if (prm.method === 'Green and Ampt') {
+      // HEC-HMS 4.13: initial loss, then the Green-Ampt ponding-time solution in dimensionless
+      // form (F* = F/(ψΔθ), t* = Kt/(ψΔθ)) with the explicit Salvucci-Entekhabi approximation.
+      const def = /^initial content$/i.test(prm.gaVariable || "") ? Math.max(0, prm.gaSaturated - prm.gaInitial) : Math.max(0, prm.gaDeficit);
+      const Ks = prm.gaConductivity * k;
+      const psiD = /^sorptivity$/i.test(prm.gaCapillarity || "") ? Math.pow(prm.gaSorptivity * k * def, 2) / (2 * Ks) : prm.gaSuction * k * def;
+      // HEC-HMS 4.13 reads an "Initial Loss" here but computes (and saves) as if it were 0
+      let W = 0, X = 0, T = W > 0 ? -1 : 0;
+      const o = (x) => { const a = 0.5 * (x + Math.sqrt(x * (x + 8))), b = 1 + a; return b * Math.sqrt(a * a + 2 * (x + Math.log(b) - a)) - a * a; };
+      const c = (x, y) => x - Math.log(1 + x) - y;
+      if (def <= 0) {
+        return apply((pv) => {
+          const rate = Ks * dtH;
+          let l;
+          if (pv <= W) { l = pv; W -= pv; } else if (W > 0) { l = W + Math.min((pv - W) / pv * rate, pv - W); W = 0; } else l = Math.min(rate, pv);
+          return l;
+        });
+      }
+      return apply((d3) => {
+        let r = 0, c2 = 0, c3 = 0, d10 = 0;
+        const d13 = Ks / psiD * dtH;
+        let d14 = X / psiD;
+        if (T === -1) {
+          if (d3 <= W) { r = d3; W -= d3; d3 = 0; } else { d3 -= W; r += W; W = 0; T = 0; }
+        }
+        if (T === 0) {
+          const d9 = d3 / psiD, ratio = d9 / d13;
+          if (ratio <= 1) c2 += d13;
+          else {
+            c3 = 1 / (ratio - 1) - d14;
+            let d6;
+            if (c3 < 0) { d6 = 0; c3 = 0; } else d6 = c3 / ratio;
+            if (d13 > d6) { T = 1; d10 = c2 + d6; } else c2 += d13;
+          }
+          if (T === 0) { r += d3; d3 = 0; d14 += d9; }
+        }
+        if (T === 1) {
+          r += c3 * psiD;
+          let d8 = c2 + d13;
+          c2 = d10; T = 2;
+          d14 += c3;
+          const d7 = c(d14, d10);
+          c2 += d7;
+          const d6 = o(c2);
+          d8 += d7;
+          const d4 = o(d8) - d6;
+          d14 += d4;
+          r += d4 * psiD;
+          if (r < 1e-5) r = 0;
+          d3 = 0;
+        }
+        if (T === 2 && d3 > 0) {
+          const d7 = c(d14, d10);
+          c2 = d7;
+          const d6 = o(c2), d9 = d3 / psiD, d4 = o(c2 + d13) - d6;
+          if (d4 > d9) { T = 0; r += d3; d3 = 0; d14 += d9; }
+          else { r += d4 * psiD; d3 -= d4 * psiD; d14 += d4; }
+        }
+        X = d14 * psiD;
+        return r;
+      });
     }
     throw new Error(msg('unsupported', 'LossRate', prm.method));
   }
@@ -2135,7 +2221,10 @@
       const el = { kind: b.kind, name: b.name, downstream: p['Downstream'] || null, observed: p['Observed Hydrograph Gage'] || null, block: b };
       if (b.kind === 'Subbasin') {
         el.area = num(p['Area']);
-        el.loss = { method: p['LossRate'], initialLoss: num(p['Initial Loss']), constantRate: num(p['Constant Loss Rate'] ?? p['Percolation Rate']), initialDeficit: num(p['Initial Deficit']), maxDeficit: num(p['Maximum Deficit']), impervious: num(p['Percent Impervious Area'] || 0), cn: num(p['Curve Number']), ia: num(p['Initial Abstraction']) };
+        el.loss = { method: p['LossRate'], initialLoss: num(p['Initial Loss'] ?? p['Initial Range']), constantRate: num(p['Constant Loss Rate'] ?? p['Percolation Rate']), initialDeficit: num(p['Initial Deficit']), maxDeficit: num(p['Maximum Deficit']), impervious: num(p['Percent Impervious Area'] || 0), cn: num(p['Curve Number']), ia: num(p['Initial Abstraction']),
+          expStart: num(p['Start Loss Coefficient']), expRatio: num(p['Loss Coefficient Ratio']), expExponent: num(p['Precip Exponent']),
+          gaVariable: p['Initial Variable'], gaDeficit: num(p['Moisture Deficit']), gaInitial: num(p['Initial Content']), gaSaturated: num(p['Saturated Content']),
+          gaCapillarity: p['Capillarity Method'], gaSuction: num(p['Wetting Front Suction']), gaSorptivity: num(p['Soil Sorptivity']), gaConductivity: num(p['Hydraulic Conductivity']) };
         el.transform = { method: p['Transform'], tc: num(p['Time of Concentration']), storage: num(p['Storage Coefficient']), lag: num(p['Lag']), uhName: p['Unit Hydrograph Name'], passes: num(p['Tabular Passes']) || 0, snyderMethod: p['Snyder Method'], modClarkMethod: p['Mod Clark Method'], uhType: p['Unitgraph Type'], tp: num(p['Snyder Tp']), cp: num(p['Snyder Cp']) };
         el.canopy = { method: p['Canopy'], initPct: num(p['Initial Canopy Storage Percent']), capacity: num(p['Canopy Storage Capacity']), crop: num(p['Crop Coefficient']), allowSim: p['Allow Simultaneous Precip Et'] };
         el.surface = { method: p['Surface'], initPct: num(p['Initial Surface Storage Percent']), capacity: num(p['Surface Storage Capacity']) };
