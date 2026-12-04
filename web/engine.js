@@ -36,6 +36,7 @@
       noStormArea: () => 'Depth-Area Reduction แบบ TP-40/TP-49 ต้องกำหนด Storm Size (User Specified Storm Area: Yes)',
       noWeights: (s) => `${s}: ต้องมี Volume Weight และ Temporal Distribution Weight อย่างน้อยอย่างละหนึ่งสถานีที่มากกว่า 0`,
       notRecording: (g) => `สถานี "${g}" ไม่ใช่สถานีแบบบันทึกต่อเนื่อง ใช้เป็น Temporal Distribution Weight ไม่ได้`,
+      tableExceeded: (el) => `${el}: ปริมาณน้ำเกินตาราง storage-outflow (ขยายตารางให้สูงขึ้น)`,
       noTable: (type, t, el) => `ไม่พบตาราง ${type} "${t}" ของ ${el} (ต้องมีไฟล์ .pdata และ .dss)`,
     },
     en: {
@@ -61,6 +62,7 @@
       noStormArea: () => 'TP-40/TP-49 depth-area reduction needs a Storm Size (User Specified Storm Area: Yes)',
       noWeights: (s) => `${s}: needs at least one gage with a volume weight and one with a temporal distribution weight above 0`,
       notRecording: (g) => `Gage "${g}" is not a recording gage, so it cannot have a temporal distribution weight`,
+      tableExceeded: (el) => `${el}: storage went past the end of the storage-outflow table (extend the table)`,
       noTable: (type, t, el) => `${type} table "${t}" for ${el} not found (needs the .pdata and .dss files)`,
     },
   };
@@ -1626,7 +1628,8 @@
     }
     return {
       route: p['Route'], curve: p['Routing Curve'], initialElevation: num(p['Initial Elevation']), initialStorage: num(p['Initial Storage']), adaptive: !/^off$/i.test(p['Adaptive Control'] || 'On'),
-      tables: { 'Elevation-Storage': p['Elevation-Storage Table'], 'Elevation-Area': p['Elevation-Area Table'] },
+      tables: { 'Elevation-Storage': p['Elevation-Storage Table'], 'Elevation-Area': p['Elevation-Area Table'], 'Storage-Outflow': p['Storage-Outflow Table'], 'Elevation-Outflow': p['Elevation-Outflow Table'] },
+      primary: p['Primary Table'] || '', initialOutflow: num(p['Initial Outflow']), initialEqualsInflow: /^yes$/i.test(p['Initial Outflow Equals Inflow'] || ''),
       tailwater: [p['Main Tailwater Condition'], p['Auxiliary Tailwater Condition']], tailwaterGage: p['Main Tailwater Stage Gage Name'], evaporation: p['Evaporation Method'], structures,
     };
   }
@@ -2184,7 +2187,58 @@
   const STORAGE_UNIT = { 'THOU M3': 1000, '1000 M3': 1000, 'M3': 1, 'MILLION M3': 1e6, 'AC-FT': 43560, 'ACRE-FT': 43560, 'FT3': 1 };
   const AREA_UNIT = { 'THOU M2': 1000, '1000 M2': 1000, 'M2': 1, 'KM2': 1e6, 'HA': 1e4, 'ACRE': 43560, 'AC': 43560, 'FT2': 1 };
   // Controlled-outflow reservoir (outflow structures).
+  // Outflow-curve reservoir ("Modified Puls" route), as HEC-HMS 4.13 (basin.i.t), SI inside:
+  // indicator x = S/Δt + O/2 advanced by the mean inflow, the outflow read off the x–O table.
+  function pulsReservoir(inflow, res, pdata, dtMin, u, name) {
+    const tbl = (type) => {
+      const t = pdata && pdata[tableKey(type === 'Elevation-Outflow' ? 'Stage-Flow' : type, res.tables[type])];
+      if (!t) throw new Error(msg('noTable', type, res.tables[type], name));
+      if (t.error) throw new Error(t.error);
+      return t;
+    };
+    const fq = u.metric ? 1 : 0.028316846592, fe = u.metric ? 1 : 0.3048, fs = u.metric ? 1000 : 1233.48183754752, fa = u.metric ? 1000 : 4046.8564224;
+    const curve = res.curve || '', primary = res.primary || '';
+    let S, O, E = null;
+    const interp = (x, xs, ys) => lerp(x, xs, ys);
+    if (curve === 'Storage-Outflow' || (curve === 'Elevation-Storage-Outflow' && !/elevation/i.test(primary))) {
+      const so = tbl('Storage-Outflow'); S = so.x.map(v => v * fs); O = so.y.map(v => v * fq);
+      if (curve === 'Elevation-Storage-Outflow') { const es = tbl('Elevation-Storage'), ES = es.y.map(v => v * fs), EE = es.x.map(v => v * fe); E = S.map(s => interp(s, ES, EE)); }
+    } else if (curve === 'Elevation-Storage-Outflow') {
+      const es = tbl('Elevation-Storage'), so = tbl('Storage-Outflow');
+      E = es.x.map(v => v * fe); S = es.y.map(v => v * fs);
+      const SS = so.x.map(v => v * fs), SO = so.y.map(v => v * fq); O = S.map(s => interp(s, SS, SO));
+    } else if (curve === 'Elevation-Area-Outflow') {
+      const ea = tbl('Elevation-Area'), eo = tbl('Elevation-Outflow');
+      const byArea = !/outflow/i.test(primary);
+      E = (byArea ? ea.x : eo.x).map(v => v * fe);
+      const EA = ea.x.map(v => v * fe), A = ea.y.map(v => v * fa), EO = eo.x.map(v => v * fe), QO = eo.y.map(v => v * fq);
+      const area = E.map(e => interp(e, EA, A));
+      O = byArea ? E.map(e => interp(e, EO, QO)) : QO;
+      S = [0]; for (let i = 1; i < E.length; i++) S.push(S[i - 1] + (E[i] - E[i - 1]) / 3 * (area[i - 1] + area[i] + Math.sqrt(area[i - 1] * area[i])));
+    } else throw new Error(msg('unsupported', 'Routing Curve', curve + ' (Modified Puls)'));
+    const w = 1 / (60 * dtMin), V = S.map((s, i) => { const v = s * w + 0.5 * O[i]; return v < 1e-5 ? 0 : v; });
+    // initial storage from the initial condition
+    let s0;
+    if (res.initialEqualsInflow) s0 = interp(Math.max(0, inflow[0]) * fq, O, S);
+    else if (!isNaN(res.initialStorage)) s0 = res.initialStorage * fs;
+    else if (!isNaN(res.initialOutflow)) s0 = interp(res.initialOutflow * fq, O, S);
+    else if (!isNaN(res.initialElevation)) { if (!E) throw new Error(msg('unsupported', 'Initial Elevation', curve)); s0 = interp(res.initialElevation * fe, E, S); }
+    else s0 = interp(Math.max(0, inflow[0]) * fq, O, S);
+    const n = inflow.length, outflow = new Float64Array(n), storage = new Float64Array(n), elevation = E ? new Float64Array(n) : null;
+    let x = interp(s0, S, V), q = interp(s0, S, O);
+    const rec = (i, s) => { outflow[i] = q / fq; storage[i] = s / fs; if (E) elevation[i] = interp(s, S, E) / fe; };
+    rec(0, s0);
+    for (let i = 1; i < n; i++) {
+      x = x - q + 0.5 * (Math.max(0, inflow[i - 1]) + Math.max(0, inflow[i])) * fq;
+      if (x < 0) x = 0;
+      if (x > V[V.length - 1] + 1e-9) throw new Error(msg('tableExceeded', name));
+      q = Math.max(0, interp(x, V, O));
+      rec(i, (x - 0.5 * q) / w);
+    }
+    return { outflow, storage, elevation: elevation || undefined };
+  }
   function reservoirRoute(inflow, res, pdata, dtMin, u, name, times, gages) {
+    if (/^modified puls$/i.test(res.route || '')) return pulsReservoir(inflow, res, pdata, dtMin, u, name);
     if (!/controlled outflow|outflow structures/i.test(res.route || '')) throw new Error(msg('unsupported', 'Reservoir Route', res.route));
     if (res.tailwater[1] && !/^none$/i.test(res.tailwater[1])) throw new Error(msg('unsupported', 'Auxiliary Tailwater', res.tailwater[1]));
     if (res.evaporation && !/zero evaporation|none/i.test(res.evaporation)) throw new Error(msg('unsupported', 'Evaporation Method', res.evaporation));
