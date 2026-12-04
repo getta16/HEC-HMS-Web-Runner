@@ -1,13 +1,17 @@
 // Mini HEC-HMS engine: reads HEC-HMS 4.x project files (text + DSS 7) and runs
 // an event simulation in the browser or Node.
-// Loss: None, Initial+Constant, SCS Curve Number, Exponential, Green and Ampt, Smith Parlange. Transform: None, User-Specified UH,
-// Clark, SCS, Snyder (standard). Baseflow: None, Recession, Monthly Constant. Routing: None, Lag, Muskingum,
-// Modified Puls.
+// Loss: None, Initial+Constant, SCS Curve Number, Deficit Constant, Exponential, Green and Ampt,
+// Smith Parlange, Soil Moisture Accounting. Transform: None, User-Specified UH, Clark, SCS, Snyder,
+// Modified Clark. Baseflow: None, Recession, Bounded Recession, Monthly Constant, Linear Reservoir,
+// Nonlinear Boussinesq. Routing: None, Lag, Muskingum, Modified Puls, Muskingum Cunge, Kinematic
+// Wave, Straddle Stagger.
 // Reservoir: controlled outflow (orifice, box/circular culvert, head-discharge pump, ogee /
-// broad-crested spillway, level dam top), specified-stage tailwater.
-// Diversion: inflow-diversion table.
+// broad-crested spillway, level dam top), specified-stage tailwater; outflow curve (Modified
+// Puls); specified outflow. Source: constant, gage, zero.
+// Diversion: inflow-diversion table, constant, specified.
 // Precip: Specified Average (one gage per subbasin), Weighted Gages (and the older Gage
-// Weights format), Frequency Based Hypothetical.
+// Weights format), Frequency Based Hypothetical, SCS Storm / Hypothetical Storm (SCS types),
+// Gridded Precipitation.
 (function (root) {
   'use strict';
 
