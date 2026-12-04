@@ -1280,8 +1280,95 @@
     }
     return out;
   }
+  // Kinematic-wave α, m (Q = α A^m) for a channel shape, as HEC-HMS 4.13 (hms.model.basin.j.m), SI.
+  function kwAlpha(shape, n, S, w, z) {
+    shape = String(shape || '').toLowerCase();
+    if (shape === 'circular') return { a: 0.503 / n * Math.pow(w, 1 / 6) * Math.sqrt(S), m: 1.25 };
+    if (/^triang/.test(shape)) return { a: 0.63 / n * Math.pow(z / (1 + z * z), 1 / 3) * Math.sqrt(S), m: 4 / 3 };
+    if (shape === 'deep') return { a: 0.48 / n * Math.sqrt(S), m: 4 / 3 };
+    if (/^rect/.test(shape)) return { a: 1 / n * Math.pow(w, -2 / 3) * Math.sqrt(S), m: 5 / 3 };
+    const p = 2 * Math.sqrt(1 + z * z), y1 = 0.15, y2 = 1.5, a1 = y1 * (w + z * y1), a2 = y2 * (w + z * y2);
+    const q1 = Math.pow(a1, 5 / 3) * Math.pow(1 / (w + y1 * p), 2 / 3), q2 = Math.pow(a2, 5 / 3) * Math.pow(1 / (w + y2 * p), 2 / 3);
+    const m = (Math.log10(q2) - Math.log10(q1)) / (Math.log10(a2) - Math.log10(a1));
+    return { a: 1 / n * (q2 / Math.pow(a2, m)) * Math.sqrt(S), m };
+  }
+  // Kinematic-wave finite difference (HEC-HMS 4.13, hms.model.basin.j.q): nodes Δx apart hold flow
+  // areas; each sub-step (Courant 1 at the largest area, at most the rest of the interval) uses the
+  // explicit scheme when cΔt/Δx < 1, else the one solved for the flow. lateral(t) is inflow per
+  // unit length (m²/s); inflowAt(t) is the upstream flow.
+  function kwSolver(a, m, dx, nodes) {
+    const A = new Array(nodes).fill(0), inv = 1 / m;
+    let h = 0, k = 0, qPrev = 0, qNow = 0;
+    return {
+      A, init(q0) { for (let i = 0; i < nodes; i++) A[i] = Math.pow(q0 / a, inv); h = 0; k = 0; },
+      step(tEnd, qin, lat) { // advance to tEnd (s); returns outflow at tEnd
+        while (k + 1e-4 < tEnd) {
+          h = k; qPrev = qNow;
+          let dt = tEnd - h;
+          { // sub-step length
+            const rem = dt; let d11 = rem, done = false;
+            A[0] = Math.pow(qin(h) / a, inv);
+            let mx = 0; for (let i = 1; i < nodes; i++) mx = Math.max(mx, A[i]);
+            do {
+              d11 = Math.min(d11, rem);
+              const l15 = lat(h + d11) * d11, d17 = Math.pow(a * Math.pow(mx + l15, m) / a, inv), c = a * m * Math.pow(d17, m - 1);
+              if (c === 0) { done = true; continue; }
+              const d19 = dx / c;
+              if (d11 < rem && Math.abs(d11 - d19) > 5) { d11 = d19 > rem ? 0.5 * (rem - d11) + d11 : d11 < d19 ? 0.5 * (d19 - d11) + d11 : 0.5 * (d11 - d19) + d19; continue; }
+              if (d11 > d19) { d11 = d19; continue; }
+              dt = Math.min(d19, rem); done = true;
+            } while (!done);
+          }
+          const r = dx / dt, s = dt / dx;
+          let a0 = A[0];
+          k = h + dt;
+          const l15 = lat(k) * dt;
+          A[0] = Math.pow(qin(k) / a, inv);
+          let q = 0;
+          for (let i = 1; i < nodes; i++) {
+            const cr = l15 > 0 ? a * (Math.pow(l15 + a0, m) - Math.pow(a0, m)) / (l15 * r) : a * m * Math.pow(a0, m - 1) * s;
+            const qOldUp = a * Math.pow(a0, m), aUp = A[i - 1], qUp = a * Math.pow(aUp, m), aOld = A[i], qOld = a * Math.pow(aOld, m);
+            if (cr < 1) { let v = aOld + l15 - (qOld - qOldUp) * s; if (v < 0) v = 0; q = a * Math.pow(v, m); }
+            else q = qUp + (l15 - (aUp - a0)) * r;
+            if (q < 0) q = 0;
+            a0 = A[i]; A[i] = Math.pow(q / a, inv);
+          }
+          qNow = q;
+        }
+        return (tEnd - h) / (k - h) * (qNow - qPrev) + qPrev;
+      },
+    };
+  }
+  function kinematicReach(inflow, prm, dtMin, u, name) {
+    const L = u.metric ? 1 : 0.3048, fq = u.metric ? 1 : 0.028316846592, ch = prm.channel, interval = dtMin * 60;
+    const w = (isNaN(ch.width) ? (isNaN(ch.diameter) ? 0 : ch.diameter) : ch.width) * L, z = isNaN(ch.side) ? 0 : ch.side, len = ch.length * L;
+    const { a, m } = kwAlpha(prm.shape, ch.n, ch.slope, w, z);
+    let cel;
+    if (/flow/i.test(prm.indexType || (isNaN(prm.indexCelerity) ? 'flow' : 'celerity'))) {
+      const Q = prm.indexFlow * fq; cel = Q > 0 ? a * m * Math.pow(Math.pow(Q / a, 1 / m), m - 1) : 0;
+    } else cel = prm.indexCelerity * L;
+    const dt0 = Math.min(interval, 0.333 * (len / cel));
+    let nSub = Math.trunc(len / (cel * dt0) + 0.5);
+    const minSub = Math.round(isNaN(prm.subreaches) ? 1 : prm.subreaches);
+    if (nSub < minSub) nSub = minSub;
+    const dx = len / nSub, sol = kwSolver(a, m, dx, nSub + 1), q = inflow.map(v => v * fq), n = q.length, out = new Float64Array(n);
+    sol.init(q[0]);
+    out[0] = inflow[0];
+    if (/specified/i.test(prm.initial || '') && !isNaN(prm.initialOutflow)) {
+      const q1 = prm.initialOutflow * fq;
+      for (let i = 0; i < nSub; i++) sol.A[i + 1] = Math.pow((q[0] + (i + 1) * (q1 - q[0]) / nSub) / a, 1 / m);
+      out[0] = prm.initialOutflow;
+    }
+    for (let i = 1; i < n; i++) {
+      const lo = q[i - 1], hi = q[i], tEnd = i * interval, tBeg = tEnd - interval;
+      const qin = (t) => t < tBeg || Math.abs(tBeg - t) < 1e-4 ? lo : t > tEnd || Math.abs(tEnd - t) < 1e-4 ? hi : (t % interval) / interval * (hi - lo) + lo;
+      out[i] = sol.step(tEnd, qin, () => 0) / fq;
+    }
+    return out;
+  }
   function route(inflow, prm, dtMin, pdata, name, u) {
     const dtH = dtMin / 60;
+    if (prm.method === 'Kinematic Wave') return kinematicReach(inflow, prm, dtMin, u, name);
     if (prm.method === 'Straddle Stagger') return straddleStagger(inflow, prm, dtMin);
     if (prm.method === 'Normal Depth') return normalDepth(inflow, prm, dtMin, u, name, pdata);
     if (prm.method === 'Muskingum Cunge') return muskingumCunge(inflow, prm, dtMin, u, name, pdata);
@@ -2060,7 +2147,7 @@
       } else if (b.kind === 'Reach') {
         el.route = { method: p['Route'], K: num(p['Muskingum K']), X: num(p['Muskingum x']), steps: num(p['Muskingum Steps'] || 1), lag: num(p['Lag']), table: p['Storage Outflow Table Name'], subreaches: num(p['Number of Reaches'] || p['Number Subreaches'] || p['Number of Subreaches'] || 1), initial: p['Initial Variable'], initialOutflow: num(p['Initial Outflow']),
           channel: { shape: p['Channel'], length: num(p['Length']), slope: num(p['Energy Slope'] ?? p['Slope']), n: num(p['Mannings n']), width: num(p['Bottom Width'] ?? p['Width']), side: num(p['Side Slope']), diameter: num(p['Diameter']), leftN: num(p['Left Mannings n']), rightN: num(p['Right Mannings n']), section: p['Cross Section Name'], ratio: num(p['Ratio of n values']), tables: { flow: p['Flow Table Name'], area: p['Cross-Section Area Table Name'], width: p['Top Width Table Name'], perimeter: p['Wetted Perimeter Table Name'] } },
-          spaceTime: p['Space-Time Method'], indexType: p['Index Parameter Type'], indexFlow: num(p['Index Flow']), indexCelerity: num(p['Index Celerity']), routeStep: num(p['Route Time Step']), depthIter: num(p['Maximum Depth Iterations']) || 20, routeIter: num(p['Maximum Route Step Iterations']) || 30, invert: num(p['Invert Elevation']), span: num(p['Straddle Duration']) };
+          spaceTime: p['Space-Time Method'], indexType: p['Index Parameter Type'], indexFlow: num(p['Index Flow']), indexCelerity: num(p['Index Celerity']), routeStep: num(p['Route Time Step']), depthIter: num(p['Maximum Depth Iterations']) || 20, routeIter: num(p['Maximum Route Step Iterations']) || 30, invert: num(p['Invert Elevation']), span: num(p['Straddle Duration']), shape: p['Shape'] };
       } else if (b.kind === 'Reservoir') {
         el.reservoir = readReservoir(b);
       } else if (b.kind === 'Diversion') {
