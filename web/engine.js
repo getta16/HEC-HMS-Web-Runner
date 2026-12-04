@@ -2682,8 +2682,6 @@
     // not computed yet: fail instead of silently giving zero flow / ignoring snow
     const snow = met.header && met.header.props['Snowmelt Method'];
     if (snow && !/^none$/i.test(snow)) throw new Error(msg('unsupported', 'Snowmelt Method', snow));
-    const source = basin.elements.find(e => e.kind === 'Source');
-    if (source) throw new Error(msg('unsupported', 'Source', `${source.name} (${source.block.props['Flow Method'] || '?'})`));
     const res = {};
     const byName = Object.fromEntries(basin.elements.map(e => [e.name, e]));
     const upstream = {};
@@ -2735,6 +2733,20 @@
         r = { kind: e.kind, area, inflow, ...reservoirRoute(inflow, e.reservoir, pdata, dtMin, u, name, times, gages) };
       } else if (e.kind === 'Diversion') {
         r = { kind: e.kind, area, inflow, divertTo: e.divertTo, ...divert(inflow, e.diversion, pdata, dtMin, u, name) };
+      } else if (e.kind === 'Source') {
+        // HEC-HMS 4.13 (basin.m): constant flow, a discharge gage, or zero, times the flow ratio
+        const sp = e.block.props, m = (sp['Flow Method'] || '').toUpperCase(), ratio = isNaN(num(sp['Flow Ratio'])) ? 1 : num(sp['Flow Ratio']);
+        let out;
+        if (m === 'CONSTANT_FLOW') {
+          if (sp['Pattern Name']) throw new Error(msg('unsupported', 'Source', name + ' (Pattern Name)'));
+          const q = num(sp['Constant Flow'] ?? sp['Constant Value']) || 0;
+          out = new Float64Array(times.length).fill(q * ratio);
+        } else if (m === 'GAGE_FLOW') {
+          const at = gageSampler(gages, sp['Flow Gage'], dtMin);
+          out = Float64Array.from(times, t => { const v = at(t); return (isNaN(v) ? 0 : v) * ratio; });
+        } else if (m === 'ZERO_FLOW' || !m) out = new Float64Array(times.length);
+        else throw new Error(msg('unsupported', 'Source', `${name} (${sp['Flow Method']})`));
+        r = { kind: e.kind, area: isNaN(num(sp['Area'])) ? 0 : num(sp['Area']), inflow: out, outflow: out };
       } else {
         r = { kind: e.kind, area, inflow, outflow: inflow };
       }
