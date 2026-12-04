@@ -2379,14 +2379,40 @@
   }
 
   // ---------- diversion ----------
-  function divert(inflow, dv, pdata, dtMin, u, name) {
+  // HEC-HMS takes ac-ft as 1233.5 m³ when it converts the maximum diversion volume to SI
+  const DIV_VOL = (u) => u.metric ? 1000 : 1233.5 / 0.028316846592;
+  function divert(inflow, dv, pdata, dtMin, u, name, times, gages) {
+    if (dv.method === 'Constant' || dv.method === 'Specified') {
+      // HEC-HMS 4.13 (basin.e.a / basin.e.w): a constant or gage flow, limited as basin.e.f does:
+      // not below 0 nor above the inflow, then the maximum flow, then the maximum volume.
+      const p = dv.block.props;
+      if (dv.method === 'Constant' && p['Pattern Name']) throw new Error(msg('unsupported', 'Diverter', 'Constant + Pattern Name'));
+      const want = dv.method === 'Constant' ? (() => { const c = num(p['Constant Flow']) || 0; return () => c; })()
+        : (() => { const at = gageSampler(gages, p['Flow Gage'], dtMin); return (i) => { const v = at(times[i]); return isNaN(v) || v < 0 ? 0 : v; }; })();
+      const n = inflow.length, diverted = new Float64Array(n), outflow = new Float64Array(n), dt = dtMin * 60;
+      const vmax = isNaN(dv.maxVolume) ? 0 : dv.maxVolume * DIV_VOL(u);
+      let vol = 0, full = false;
+      for (let i = 0; i < n; i++) {
+        const q = inflow[i];
+        let d = Math.max(0, want(i)), o = q - d;
+        if (o < 0) { o = 0; d = q; }
+        if (dv.maxFlow > 0 && d > dv.maxFlow) { d = dv.maxFlow; o = q - d; }
+        if (Math.abs(o) < 1e-10) o = 0;
+        if (vmax > 0) {
+          if (full) { d = 0; o = q; }
+          else { vol += d * dt; if (vol > vmax) { d -= (vol - vmax) / dt; o = q - d; full = true; } }
+        }
+        diverted[i] = d; outflow[i] = o;
+      }
+      return { diverted, outflow };
+    }
     if (dv.method !== 'Inflow-Diversion Table') throw new Error(msg('unsupported', 'Diverter', dv.method));
     const t = pdata && pdata[tableKey('Inflow-Diversion', dv.table)];
     if (!t) throw new Error(msg('noTable', 'Inflow-Diversion', dv.table, name));
     if (t.error) throw new Error(t.error);
     const n = inflow.length, diverted = new Float64Array(n), outflow = new Float64Array(n);
     // Maximum Diversion Volume is in 1000 m³ (metric) or ac-ft (US)
-    let left = isNaN(dv.maxVolume) ? Infinity : dv.maxVolume * (u.metric ? 1000 : 43560);
+    let left = isNaN(dv.maxVolume) ? Infinity : dv.maxVolume * DIV_VOL(u);
     for (let i = 0; i < n; i++) {
       let d = Math.max(0, Math.min(inflow[i], lerp(inflow[i], t.x, t.y)));
       if (!isNaN(dv.maxFlow)) d = Math.min(d, dv.maxFlow);
@@ -2438,7 +2464,7 @@
         el.reservoir = readReservoir(b);
       } else if (b.kind === 'Diversion') {
         el.divertTo = p['Divert To'] || null;
-        el.diversion = { method: p['Diverter'], table: p['Inflow Diversion Table Name'], maxFlow: num(p['Maximum Diversion Flow']), maxVolume: num(p['Maximum Diversion Volume']) };
+        el.diversion = { block: b, method: p['Diverter'], table: p['Inflow Diversion Table Name'], maxFlow: num(p['Maximum Diversion Flow']), maxVolume: num(p['Maximum Diversion Volume']) };
       }
       if (p['Canvas X']) { el.x = num(p['Canvas X']); el.y = num(p['Canvas Y']); }
       elements.push(el);
@@ -2732,7 +2758,7 @@
       } else if (e.kind === 'Reservoir') {
         r = { kind: e.kind, area, inflow, ...reservoirRoute(inflow, e.reservoir, pdata, dtMin, u, name, times, gages) };
       } else if (e.kind === 'Diversion') {
-        r = { kind: e.kind, area, inflow, divertTo: e.divertTo, ...divert(inflow, e.diversion, pdata, dtMin, u, name) };
+        r = { kind: e.kind, area, inflow, divertTo: e.divertTo, ...divert(inflow, e.diversion, pdata, dtMin, u, name, times, gages) };
       } else if (e.kind === 'Source') {
         // HEC-HMS 4.13 (basin.m): constant flow, a discharge gage, or zero, times the flow ratio
         const sp = e.block.props, m = (sp['Flow Method'] || '').toUpperCase(), ratio = isNaN(num(sp['Flow Ratio'])) ? 1 : num(sp['Flow Ratio']);
