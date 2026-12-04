@@ -1178,11 +1178,43 @@
   // below the threshold (ratio × running peak, or a fixed flow) the total follows the recession
   // curve from the previous total, with a partial step on the crossing interval.
   // Monthly Constant: the rate of each step's calendar month is added to the direct runoff.
-  function baseflow(direct, area, prm, dtH, times) {
+  function baseflow(direct, area, prm, dtH, times, u) {
     const n = direct.length;
     if (prm.method === 'Monthly Constant') {
       const base = Float64Array.from(times, t => prm.monthly[new Date(t).getUTCMonth()] || 0);
       return { total: Float64Array.from(direct, (v, i) => v + base[i]), base };
+    }
+    if (prm.method === 'Bounded Recession') {
+      // HEC-HMS 4.13 (basin.a.h): an unbounded recession of the initial flow, capped each step by
+      // that step's monthly limit, added to the direct runoff.
+      const k = Math.pow(prm.recession, dtH / 24), lim = (i) => { const v = prm.monthlyLimit[new Date(times[i]).getUTCMonth()]; return isNaN(v) ? Infinity : v; };
+      let o = !isNaN(prm.initialDischarge) ? prm.initialDischarge : (prm.initialPerArea || 0) * area;
+      const base = new Float64Array(n);
+      base[0] = Math.min(o, lim(0));
+      for (let i = 1; i < n; i++) { o *= k; base[i] = Math.min(o, lim(i)); }
+      return { total: Float64Array.from(direct, (v, i) => v + base[i]), base };
+    }
+    if (prm.method === 'Nonlinear Boussinesq') {
+      // HEC-HMS 4.13 (basin.a.d_0), SI inside: dQ = −C·Q^1.5·Δt with C = 4.8038·√K·L / (φ·A^1.5),
+      // and the Recession-style threshold where the total follows the recession curve.
+      const fq = u.metric ? 1 : 0.028316846592, fa = u.metric ? 1 : 2.589988110336, fl = u.metric ? 1 : 0.3048, fk = u.metric ? 1 : 25.4;
+      const C = 4.8038 * Math.sqrt(prm.nbConductivity * fk / 3600000) * prm.nbLength * fl / (prm.nbPorosity * Math.pow(area * fa * 1e6, 1.5));
+      const ratio = !isNaN(prm.thresholdRatio) && isNaN(prm.thresholdFlow) ? prm.thresholdRatio : -1, E = ratio > 0 ? 0 : (isNaN(prm.thresholdFlow) ? 0 : prm.thresholdFlow * fq);
+      const dt = dtH * 3600, total = new Float64Array(n), base = new Float64Array(n);
+      let y = (!isNaN(prm.initialDischarge) ? prm.initialDischarge : (prm.initialPerArea || 0) * area) * fq, z = y;
+      base[0] = y / fq; total[0] = direct[0] + y / fq;
+      for (let i = 1; i < n; i++) {
+        const d4 = direct[i] * fq, d6 = total[i - 1] * fq;
+        let d2 = y - C * Math.pow(y, 1.5) * dt, d3 = z, d5 = E, d8 = d2 + d4;
+        if (ratio > 0) { if (d4 <= 0) d3 = 0; d3 = Math.max(d3, d8); d5 = ratio * d3; } else if (d8 > E) d5 = E;
+        if (d8 < d5) {
+          if (d6 <= d5) d5 = d6 - C * Math.pow(d6, 1.5) * dt;
+          else d5 -= C * Math.pow(d5, 1.5) * (d6 - d8 > 1e-4 ? (d6 - d5) / (d6 - d8) * dt : dt);
+          if (d8 < d5) { d8 = d5; d2 = d5 - d4; }
+        }
+        base[i] = d2 / fq; total[i] = d8 / fq; y = d2; z = d3;
+      }
+      return { total, base };
     }
     if (prm.method && !/^(none|recession)$/i.test(prm.method)) throw new Error(msg('unsupported', 'Baseflow', prm.method));
     if (prm.method !== 'Recession') return { total: Float64Array.from(direct), base: new Float64Array(n) };
@@ -2318,7 +2350,8 @@
           impervious: num(p['Percent Impervious Area']), soilInit: num(p['Initial Soil Storage Percent']), maxInf: num(p['Soil Maximum Infiltration']), soilCap: num(p['Soil Storage Capacity']), tension: num(p['Soil Tension Capacity']), maxPerc: num(p['Soil Maximum Percolation']),
           gw: [1, 2].map(j => ({ init: num(p[`Initial Gw${j} Storage Percent`]), cap: num(p[`Groundwater ${j} Storage Capacity`]), route: num(p[`Groundwater ${j} Routing Coefficient`]), perc: num(p[`Groundwater ${j} Maximum Percolation`]) })),
         };
-        el.baseflow = { method: p['Baseflow'], layers: [1, 2, 3].map(j => ({ reservoirs: num(p[`GW-${j} Number Reservoirs`]), route: num(p[`GW-${j} Routing Coefficient`]), initial: num(p[`GW-${j} Initial Baseflow`]), initialRatio: num(p[`GW-${j} Initial Flow/Area Ratio`]) })).filter(l => !isNaN(l.route)), recession: num(p['Recession Factor']), initialPerArea: num(p['Initial Flow/Area Ratio']), thresholdRatio: num(p['Threshold Flow To Peak Ratio'] ?? p['Threshold Flow to Peak Ratio']), thresholdFlow: num(p['Threshold Flow']), initialDischarge: num(p['Initial Baseflow'] ?? p['Initial Discharge']), monthly: b.lines.filter(([k]) => k === 'Monthly rate').map(([, v]) => num(v)) };
+        el.baseflow = { method: p['Baseflow'], layers: [1, 2, 3].map(j => ({ reservoirs: num(p[`GW-${j} Number Reservoirs`]), route: num(p[`GW-${j} Routing Coefficient`]), initial: num(p[`GW-${j} Initial Baseflow`]), initialRatio: num(p[`GW-${j} Initial Flow/Area Ratio`]) })).filter(l => !isNaN(l.route)), recession: num(p['Recession Factor']), initialPerArea: num(p['Initial Flow/Area Ratio']), thresholdRatio: num(p['Threshold Flow To Peak Ratio'] ?? p['Threshold Flow to Peak Ratio']), thresholdFlow: num(p['Threshold Flow']), initialDischarge: num(p['Initial Baseflow'] ?? p['Initial Discharge']), monthly: b.lines.filter(([k]) => k === 'Monthly rate').map(([, v]) => num(v)), monthlyLimit: b.lines.filter(([k]) => /^monthly limit$/i.test(k)).map(([, v]) => num(v)),
+          nbLength: num(p['Characteristic Length']), nbConductivity: num((() => { const i = b.lines.findIndex(([k]) => k === 'Baseflow'); const l = b.lines.slice(i).find(([k]) => k === 'Hydraulic Conductivity'); return l ? l[1] : NaN; })()), nbPorosity: num(p['Drainable Porosity']) };
       } else if (b.kind === 'Reach') {
         el.route = { method: p['Route'], K: num(p['Muskingum K']), X: num(p['Muskingum x']), steps: num(p['Muskingum Steps'] || 1), lag: num(p['Lag']), table: p['Storage Outflow Table Name'], subreaches: num(p['Number of Reaches'] || p['Number Subreaches'] || p['Number of Subreaches'] || 1), initial: p['Initial Variable'], initialOutflow: num(p['Initial Outflow']),
           channel: { shape: p['Channel'], length: num(p['Length']), slope: num(p['Energy Slope'] ?? p['Slope']), n: num(p['Mannings n']), width: num(p['Bottom Width'] ?? p['Width']), side: num(p['Side Slope']), diameter: num(p['Diameter']), leftN: num(p['Left Mannings n']), rightN: num(p['Right Mannings n']), section: p['Cross Section Name'], ratio: num(p['Ratio of n values']), tables: { flow: p['Flow Table Name'], area: p['Cross-Section Area Table Name'], width: p['Top Width Table Name'], perimeter: p['Wetted Perimeter Table Name'] } },
@@ -2610,7 +2643,7 @@
           if (!sma) throw new Error(msg('unsupported', 'Baseflow', 'Linear Reservoir + ' + e.loss.method));
           base = linearReservoir(sma.gwOut, e.area, e.baseflow, dtH, u, e.sma.impervious);
           total = Float64Array.from(direct, (v, i) => v + base[i]);
-        } else ({ total, base } = baseflow(direct, e.area, e.baseflow, dtH, times));
+        } else ({ total, base } = baseflow(direct, e.area, e.baseflow, dtH, times, u));
         const sum = a => a.reduce((s, v) => s + v, 0);
         r = { kind: e.kind, area: e.area, precip: p, loss, excess, direct, base, outflow: total, sma, totals: { precip: sum(p), loss: sum(loss), excess: sum(excess) } };
       } else if (e.kind === 'Reach') {
