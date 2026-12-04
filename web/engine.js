@@ -2350,7 +2350,7 @@
           impervious: num(p['Percent Impervious Area']), soilInit: num(p['Initial Soil Storage Percent']), maxInf: num(p['Soil Maximum Infiltration']), soilCap: num(p['Soil Storage Capacity']), tension: num(p['Soil Tension Capacity']), maxPerc: num(p['Soil Maximum Percolation']),
           gw: [1, 2].map(j => ({ init: num(p[`Initial Gw${j} Storage Percent`]), cap: num(p[`Groundwater ${j} Storage Capacity`]), route: num(p[`Groundwater ${j} Routing Coefficient`]), perc: num(p[`Groundwater ${j} Maximum Percolation`]) })),
         };
-        el.baseflow = { method: p['Baseflow'], layers: [1, 2, 3].map(j => ({ reservoirs: num(p[`GW-${j} Number Reservoirs`]), route: num(p[`GW-${j} Routing Coefficient`]), initial: num(p[`GW-${j} Initial Baseflow`]), initialRatio: num(p[`GW-${j} Initial Flow/Area Ratio`]) })).filter(l => !isNaN(l.route)), recession: num(p['Recession Factor']), initialPerArea: num(p['Initial Flow/Area Ratio']), thresholdRatio: num(p['Threshold Flow To Peak Ratio'] ?? p['Threshold Flow to Peak Ratio']), thresholdFlow: num(p['Threshold Flow']), initialDischarge: num(p['Initial Baseflow'] ?? p['Initial Discharge']), monthly: b.lines.filter(([k]) => k === 'Monthly rate').map(([, v]) => num(v)), monthlyLimit: b.lines.filter(([k]) => /^monthly limit$/i.test(k)).map(([, v]) => num(v)),
+        el.baseflow = { method: p['Baseflow'], layers: [1, 2, 3].map(j => ({ reservoirs: num(p[`GW-${j} Number Reservoirs`]), route: num(p[`GW-${j} Routing Coefficient`]), initial: num(p[`GW-${j} Initial Baseflow`]), initialRatio: num(p[`GW-${j} Initial Flow/Area Ratio`]), fraction: num(p[`GW-${j} Baseflow Fraction`]) })).filter(l => !isNaN(l.route)), recession: num(p['Recession Factor']), initialPerArea: num(p['Initial Flow/Area Ratio']), thresholdRatio: num(p['Threshold Flow To Peak Ratio'] ?? p['Threshold Flow to Peak Ratio']), thresholdFlow: num(p['Threshold Flow']), initialDischarge: num(p['Initial Baseflow'] ?? p['Initial Discharge']), monthly: b.lines.filter(([k]) => k === 'Monthly rate').map(([, v]) => num(v)), monthlyLimit: b.lines.filter(([k]) => /^monthly limit$/i.test(k)).map(([, v]) => num(v)),
           nbLength: num(p['Characteristic Length']), nbConductivity: num((() => { const i = b.lines.findIndex(([k]) => k === 'Baseflow'); const l = b.lines.slice(i).find(([k]) => k === 'Hydraulic Conductivity'); return l ? l[1] : NaN; })()), nbPorosity: num(p['Drainable Porosity']) };
       } else if (b.kind === 'Reach') {
         el.route = { method: p['Route'], K: num(p['Muskingum K']), X: num(p['Muskingum x']), steps: num(p['Muskingum Steps'] || 1), lag: num(p['Lag']), table: p['Storage Outflow Table Name'], subreaches: num(p['Number of Reaches'] || p['Number Subreaches'] || p['Number of Subreaches'] || 1), initial: p['Initial Variable'], initialOutflow: num(p['Initial Outflow']),
@@ -2640,8 +2640,13 @@
         const direct = gridded ? gridded.direct : transform(excess, e.area, tr, dtMin, u);
         let total, base;
         if (e.baseflow.method === 'Linear Reservoir') {
-          if (!sma) throw new Error(msg('unsupported', 'Baseflow', 'Linear Reservoir + ' + e.loss.method));
-          base = linearReservoir(sma.gwOut, e.area, e.baseflow, dtH, u, e.sma.impervious);
+          if (sma) base = linearReservoir(sma.gwOut, e.area, e.baseflow, dtH, u, e.sma.impervious);
+          else {
+            // other loss methods: each layer takes its Baseflow Fraction of the pervious-area loss
+            const imp = gridded ? 0 : (e.loss.impervious || 0), pf = 1 - imp / 100;
+            const inflow = e.baseflow.layers.map(L => Float64Array.from(loss, v => pf > 0 ? v / pf * (isNaN(L.fraction) ? 0 : L.fraction) : 0));
+            base = linearReservoir(inflow, e.area, e.baseflow, dtH, u, imp);
+          }
           total = Float64Array.from(direct, (v, i) => v + base[i]);
         } else ({ total, base } = baseflow(direct, e.area, e.baseflow, dtH, times, u));
         const sum = a => a.reduce((s, v) => s + v, 0);
