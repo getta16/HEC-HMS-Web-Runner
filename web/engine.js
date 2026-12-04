@@ -1035,8 +1035,256 @@
   }
 
   // ---------- routing ----------
-  function route(inflow, prm, dtMin, pdata, name) {
+  // Channel shapes as HEC-HMS 4.13 (hms.model.basin.j), SI inside. Each gives, for depth y:
+  // area A(y), top width T(y), wetted perimeter P(y), velocity V(y), celerity c(y), and the
+  // depth for a flow, depthOf(Q) (Newton on Manning's equation, at most `iter` passes).
+  function channel(prm, u, pdata, name) {
+    const L = u.metric ? 1 : 0.3048, ch = prm.channel || {}, S = ch.slope, n = ch.n, iter = prm.depthIter || 20;
+    const shape = String(ch.shape || '').toLowerCase();
+    const base = { length: ch.length * L, slope: S };
+    if (/trapezoid|rectangular|triangular/.test(shape)) {
+      const b = /triangular/.test(shape) ? 0 : (isNaN(ch.width) ? 0 : ch.width) * L, z = /rectangular/.test(shape) ? 0 : (isNaN(ch.side) ? 0 : ch.side);
+      const r = Math.sqrt(z * z + 1), k = 1 / n * Math.sqrt(S);
+      const A = (y) => y <= 0 ? 0 : y * (b + z * y), T = (y) => y <= 0 ? 0 : b + 2 * z * y, P = (y) => y <= 0 ? 0 : b + 2 * y * r;
+      const V = (y) => y <= 0 ? 0 : 1 / n * Math.pow(A(y) / P(y), 2 / 3) * Math.sqrt(S);
+      return { ...base, A, T, P, V,
+        c: (y) => y <= 0 ? 0 : (10 * z * b * y + 16 * z * y * y * r + 5 * b * b + 6 * b * y * r) / (3 * T(y) * (b + 2 * y * r)) * V(y),
+        depthOf: (Q) => {
+          if (!(Q > 0)) return 0;
+          let y = Q / 2; if (b > 0) y /= b;
+          let y1 = y;
+          for (let i = 0; i < iter; i++) {
+            const a = (b + z * y) * y, t = b + 2 * z * y, p = b + 2 * y * r, dp = 2 * r;
+            const f = k * Math.pow(a, 5 / 3) / Math.pow(p, 2 / 3) - Q;
+            const d = k * (5 / 3 * Math.pow(a, 2 / 3) * t / Math.pow(p, 2 / 3) - 2 / 3 * dp * Math.pow(a, 5 / 3) / Math.pow(p, 5 / 3));
+            y1 = y - f / d;
+            if (Math.abs(y1 - y) < 0.001) break;
+            y = y1;
+          }
+          return y1 < 0 ? 0 : y1;
+        } };
+    }
+    if (shape === 'circular') {
+      const D = ch.diameter * L, r = D / 2, k = 0.541079 / n * Math.sqrt(S) * Math.pow(D, 1 / 6);
+      const A = (y) => { if (y <= 0) return 0; if (y < D) { const t = 2 * Math.acos((r - y) / r); return r * r * (t - Math.sin(t)) / 2; } return Math.PI * r * r; };
+      return { ...base, A, T: (y) => y > 0 && y < D ? 2 * Math.sqrt(D * y - y * y) : 0,
+        P: (y) => y <= 0 ? 0 : y < D ? r * 2 * Math.acos((r - y) / r) : Math.PI * D,
+        V: (y) => y <= 0 ? 0 : k * Math.pow(A(y), 0.25), c: (y) => y <= 0 ? 0 : k * 1.25 * Math.pow(A(y), 0.25),
+        depthOf: (Q) => {
+          const a = Math.pow(Q / k, 0.8);
+          let y1 = 0;
+          if (a > 0.65 * D * D) y1 = 0.771 * D;
+          else {
+            let y = 0.3 * D;
+            for (let i = 0; i < iter; i++) {
+              const f = 0.5 * (Math.PI * r * r) - ((r - y) * Math.sqrt(r * r - Math.pow(r - y, 2)) + r * r * Math.asin((r - y) / r)) - a;
+              y1 = y - f / (2 * Math.sqrt(2 * r * y - y * y));
+              if (Math.abs(y1 - y) < 0.001) break;
+              y = y1;
+            }
+          }
+          return y1 < 0 ? 0 : y1;
+        } };
+    }
+    if (shape === '8-point') {
+      const t = pdata && pdata[tableKey('Distance-Elevation', ch.section)];
+      if (!t) throw new Error(msg('noTable', 'Distance-Elevation', ch.section, name));
+      if (t.error) throw new Error(t.error);
+      const X = t.x.slice(0, 8).map(v => v * L), Z = t.y.slice(0, 8).map(v => v * L), ratio = isNaN(ch.ratio) ? 1 : ch.ratio;
+      const N = [ratio * ch.leftN, ratio * ch.n, ratio * ch.rightN], zMin = Math.min(...Z), sq = Math.sqrt(S);
+      const sec = (y) => { // area, top width, conveyance, wetted perimeter (left overbank, channel, right overbank)
+        const w = y + zMin, a = [0, 0, 0], k = [0, 0, 0], p = [0, 0, 0];
+        let top = 0, per = 0, part = 0, x0 = X[0], z0 = Z[0], x1 = X[0], z1 = Z[0];
+        for (let i = 1; i < 8; i++) {
+          let h0, h1, dx;
+          if (w > Z[i - 1]) {
+            x0 = X[i - 1]; z0 = Z[i - 1]; h0 = w - z0;
+            if (w > Z[i]) { x1 = X[i]; z1 = Z[i]; h1 = w - z1; }
+            else { h1 = 0; z1 = w; x1 = X[i - 1] + (X[i] - X[i - 1]) * (z1 - Z[i - 1]) / (Z[i] - Z[i - 1]); }
+            dx = Math.abs(x1 - x0);
+          } else if (w > Z[i]) {
+            h0 = 0; z0 = w; x0 = X[i] - (X[i] - X[i - 1]) * (Z[i] - z0) / (Z[i] - Z[i - 1]);
+            x1 = X[i]; z1 = Z[i]; h1 = w - z1; dx = Math.abs(x1 - x0);
+          } else { h0 = 0; h1 = 0; dx = 0; }
+          if (h0 + h1 > 0) { a[part] += 0.5 * (h0 + h1) * dx; per += Math.hypot(x0 - x1, z0 - z1); top += dx; }
+          if (i !== 2 && i !== 5 && i !== 7) continue;
+          p[part] = per;
+          if (per > 0) k[part] = 1 / N[part] * a[part] * Math.pow(a[part] / per, 2 / 3);
+          part++; per = 0;
+        }
+        return { A: a[0] + a[1] + a[2], T: top, K: k[0] + k[1] + k[2], P: p[0] + p[1] + p[2] };
+      };
+      return { ...base, A: (y) => y <= 0 ? 0 : sec(y).A, T: (y) => y <= 0 ? 0 : sec(y).T, P: (y) => y <= 0 ? 0 : sec(y).P,
+        V: (y) => { if (y <= 0) return 0; const s = sec(y); return s.K * sq / s.A; },
+        c: (y) => {
+          if (y <= 0) return 0;
+          let s = sec(y);
+          const q0 = s.K * sq, a0 = s.A;
+          let y2 = y + 0.01;
+          for (let i = 1; i < 8; i++) if (y + zMin <= Z[i] && y2 + zMin >= Z[i]) y2 = y - 0.01;
+          s = sec(y2);
+          let q1 = s.K * sq, a1 = s.A, c = (q1 - q0) / (a1 - a0);
+          if (c < 0) do { s = sec(y2 += 0.01); q1 = s.K * sq; a1 = s.A; c = (q1 - q0) / (a1 - a0); } while (Math.abs(a1 - a0) < 1e-6 || (c < 0 && Math.abs(y2 - y) < 1));
+          return c;
+        },
+        depthOf: (Q) => {
+          if (Q < 1e-6) return 0;
+          let y0 = Q / 1.5 / Math.max(X[5] - X[2], 1), f0 = Q - sec(y0).K * sq, y1 = 1.1 * y0, f1 = Q - sec(y1).K * sq, y = 0;
+          for (let it = 0; it < iter; it++) {
+            y = f0 * f1 < 0 && (y0 > 2 * y1 || y1 > 2 * y0) ? 0.5 * (y0 + y1) : y1 - f1 * (y1 - y0) / (f1 - f0);
+            if (Math.min(Math.abs(y - y0), Math.abs(y - y1)) < 0.001) break;
+            const f = Q - sec(y).K * sq;
+            if (f1 * f < 0) {
+              if (f0 * f1 < 0) { y0 = y; f0 = f; continue; }
+              if (Math.abs(f0) > Math.abs(f1)) { y0 = y1; f0 = f1; }
+              y1 = y; f1 = f; continue;
+            }
+            if (f0 * f1 < 0) { y1 = y; f1 = f; continue; }
+            if (Math.abs(f0) > Math.abs(f1)) { y0 = y1; f0 = f1; }
+            y1 = y; f1 = f;
+          }
+          return y < 0 ? 0 : y;
+        } };
+    }
+    throw new Error(msg('unsupported', 'Channel', ch.shape));
+  }
+  // Muskingum-Cunge (HEC-HMS 4.13, hms.model.basin.j.u_0): the reach is split into nodes Δx
+  // apart; each route step (Δt, a whole fraction of the interval) solves every subreach with
+  // C1..C4 from the Courant number cΔt/Δx and cell Reynolds number Q/(B S c Δx), with c and B
+  // at the three-point (then four-point) average flow, iterated until within 0.1%.
+  function muskingumCunge(inflow, prm, dtMin, u, name, pdata) {
+    const ch = channel(prm, u, pdata, name), fq = u.metric ? 1 : 0.028316846592, interval = dtMin * 60, L = ch.length;
+    const maxRoute = prm.routeIter || 30, method = String(prm.spaceTime || 'Automatic DX and DT').toLowerCase();
+    let cel = 0;
+    if (!/specified dx and dt/.test(method)) {
+      if (/flow/i.test(prm.indexType || (isNaN(prm.indexCelerity) ? 'flow' : 'celerity'))) { let y = ch.depthOf(prm.indexFlow * fq); if (y < 0) y = 0; cel = ch.c(y); }
+      else cel = prm.indexCelerity * (u.metric ? 1 : 0.3048);
+    }
+    let nodes;
+    if (/^automatic/.test(method)) {
+      const c = cel <= 0 ? 0.15 : cel, dx0 = interval < L / c ? interval * c : L / c * c;
+      nodes = Math.min(200, Math.max(1, Math.ceil(L / dx0))) + 1;
+    } else nodes = Math.round(prm.subreaches) + 1;
+    const dx = L / (nodes - 1);
+    let dt;
+    if (/specified dx and dt/.test(method)) {
+      dt = Math.min(prm.routeStep, interval);
+      if (interval % dt > 0) { const k = Math.floor(interval / dt), a = interval / k, b = interval / (k + 1); dt = Math.abs(a - dt) < Math.abs(b - dt) ? a : b; }
+    } else if (dx / cel > interval) dt = interval;
+    else {
+      let n4 = 1, n5 = 2, d6 = dx / interval, d7 = dx / (interval / n5);
+      for (let i = 0; !(i >= 100 || (d6 > cel && d7 > cel) || (d6 < cel && d7 > cel)); i++) { d6 = dx / (interval / ++n4); d7 = dx / (interval / ++n5); }
+      dt = Math.abs(d6 - cel) < Math.abs(d7 - cel) ? interval / n4 : interval / n5;
+    }
+    const n = inflow.length, out = new Float64Array(n), q = inflow.map(v => v * fq);
+    const e = new Array(nodes).fill(q[0]);
+    out[0] = inflow[0];
+    if (/specified/i.test(prm.initial || '') && !isNaN(prm.initialOutflow)) { // nodes ramp from the inflow to the outflow
+      const q1 = prm.initialOutflow * fq;
+      for (let k = 1; k < nodes; k++) e[k] = e[k - 1] + (q1 - q[0]) / (nodes - 1);
+      out[0] = prm.initialOutflow;
+    }
+    let x = 0, A = 0, y0 = e[nodes - 1], B = y0;
+    for (let i = 1; i < n; i++) {
+      const lo = q[i - 1], hi = q[i], tEnd = i * interval, tBeg = tEnd - interval;
+      const qin = (t) => t < tBeg || Math.abs(tBeg - t) < 1e-4 ? lo : t > tEnd || Math.abs(tEnd - t) < 1e-4 ? hi : (t % interval) / interval * (hi - lo) + lo;
+      while (A + 1e-4 < tEnd) {
+        x = A; y0 = B;
+        const h = Math.min(dt, tEnd - x);
+        A = x + h;
+        let up = qin(A), d9 = 0;
+        for (let k = 1; k < nodes; k++) {
+          let it = 1, d14 = (up + e[k] + e[k - 1]) / 3, d16 = d14, d13, d12;
+          do {
+            let C = 1, D = 1;
+            if (d14 > 0.01) {
+              const y = ch.depthOf(d14), c = ch.c(y), w = ch.T(y);
+              if (c > 0 && w > 0) { C = c * h / dx; D = d14 / (w * ch.slope * c * dx); }
+            }
+            const den = 1 + C + D;
+            let c1 = (1 + C - D) / den, c2 = (-1 + C + D) / den, c3 = (1 - C + D) / den;
+            if (c2 < 0) { c1 += c2 * 0.5; c3 += c2 * 0.5; c2 = 0; }
+            d9 = c1 * e[k - 1] + c2 * up + c3 * e[k];
+            if (d9 < 1e-6) d9 = 0;
+            d12 = d16 * 0.001; d13 = Math.abs(d16 - d9);
+            if (!(d13 > d12) || it > maxRoute) continue;
+            d14 = (d9 + e[k - 1] + e[k] + up) / 4; d16 = d9; it++;
+          } while (d13 > d12 && it <= maxRoute);
+          e[k - 1] = up; up = d9;
+        }
+        e[nodes - 1] = d9; B = d9;
+      }
+      out[i] = ((tEnd - x) / (A - x) * (B - y0) + y0) / fq;
+    }
+    return out;
+  }
+  // Normal Depth (HEC-HMS 4.13, hms.model.basin.j.x_0): Modified Puls on a 50-point storage-
+  // outflow curve built from the channel at normal depth (flows 0 … 1.5 × index flow); the
+  // number of subreaches is ceil(L / (c Δt)), c the celerity at the index flow.
+  function normalDepth(inflow, prm, dtMin, u, name, pdata) {
+    const ch = channel(prm, u, pdata, name), fq = u.metric ? 1 : 0.028316846592, dt = dtMin * 60, L = ch.length;
+    const qi = prm.indexFlow * fq, nSub = Math.ceil(L / (ch.c(ch.depthOf(qi)) * dt)), NP = 50, Q = [], ind = [];
+    for (let i = 0; i < NP; i++) { const q = i * qi * 1.5 / (NP - 1); Q.push(q); ind.push(ch.A(ch.depthOf(q)) * L / nSub / dt + 0.5 * q); }
+    const indOf = (q) => { if (q < Q[0] || q > Q[NP - 1]) throw new Error(msg('outOfTable', 'Index Flow × 1.5', name)); return lerp(q, Q, ind); };
+    const qOf = (v) => { if (v < ind[0] || v > ind[NP - 1]) throw new Error(msg('outOfTable', 'Index Flow × 1.5', name)); return lerp(v, ind, Q); };
+    const n = inflow.length, out = new Float64Array(n), q = inflow.map(v => v * fq);
+    const spec = /specified/i.test(prm.initial || '') && !isNaN(prm.initialOutflow);
+    const o = new Array(nSub).fill(spec ? prm.initialOutflow * fq : q[0]);
+    out[0] = o[nSub - 1] / fq;
+    for (let i = 1; i < n; i++) {
+      let i1 = q[i - 1], i2 = q[i];
+      for (let k = 0; k < nSub; k++) {
+        const o1 = o[k];
+        o[k] = Math.max(0, qOf(Math.max(0, indOf(o1) - o1 + 0.5 * (i1 + i2))));
+        i1 = o1; i2 = o[k];
+      }
+      out[i] = o[nSub - 1] / fq;
+    }
+    return out;
+  }
+  // Straddle Stagger (HEC-HMS 4.13, hms.model.basin.j.ax): outflow is the average of the inflow
+  // hydrograph over a window (straddle duration) centred on the lag, from a ring of past inflows.
+  function straddleStagger(inflow, prm, dtMin) {
+    const b = dtMin, d = prm.lag, c = prm.span, len = Math.floor(Math.max(d + Math.trunc(c / 2), c) / b + 3);
+    const a = new Array(len).fill(0);
+    let front = 0;
+    const push = (v) => { const k = front--; if (front < 0) front = len - 1; a[k] = v; };
+    const back = (k) => { let j = front + 1; if (j >= len) j = 0; j += k; if (j >= len) j -= len; return a[j]; };
+    const spec = /specified/i.test(prm.initial || '') && !isNaN(prm.initialOutflow);
+    if (spec) {
+      a.fill(prm.initialOutflow);
+      let v = prm.initialOutflow;
+      const n = Math.trunc(d / b);
+      for (let i = 0; i < n; i++) push(v -= (prm.initialOutflow - inflow[0]) / n);
+      if (Math.abs(inflow[0] - v) > 0.001) push(inflow[0]);
+    } else a.fill(inflow[0]);
+    const out = new Float64Array(inflow.length);
+    out[0] = a[front];
+    const lo = -c / 2, hi = c / 2;
+    for (let i = 1; i < inflow.length; i++) {
+      push(inflow[i]);
+      let k = 0, q0 = back(k), t0 = d, q1 = back(++k), sum = 0, t, x, y;
+      for (t = t0 - b; t > hi; t -= b) { t0 = t; q0 = q1; q1 = back(++k); }
+      if (t < hi && hi <= t0) {
+        x = (hi - t) / b * (q0 - q1) + q1;
+        if (t <= lo && lo < t0) { y = (lo - t) / b * (q0 - q1) + q1; sum += (hi - lo) * (x + y) / 2; }
+        else { y = q1; sum += (hi - t) * (x + y) / 2; }
+        q0 = q1; t0 = t; t -= b; q1 = back(++k);
+      }
+      while (t >= lo) {
+        if (t0 <= hi) { x = q0; y = q1 = back(k); sum += b * (y + x) / 2; }
+        q0 = q1; t0 = t; t -= b; ++k;
+      }
+      if (t < lo && lo < t0) { y = (lo - t) / b * (q0 - q1) + q1; x = q0; sum += (t0 - lo) * (x + y) / 2; }
+      out[i] = sum / c;
+    }
+    return out;
+  }
+  function route(inflow, prm, dtMin, pdata, name, u) {
     const dtH = dtMin / 60;
+    if (prm.method === 'Straddle Stagger') return straddleStagger(inflow, prm, dtMin);
+    if (prm.method === 'Normal Depth') return normalDepth(inflow, prm, dtMin, u, name, pdata);
+    if (prm.method === 'Muskingum Cunge') return muskingumCunge(inflow, prm, dtMin, u, name, pdata);
     if (prm.method === 'Modified Puls') {
       // HEC-HMS: every subreach holds 1/n of the reach storage; each step solves
       // S2/(nΔt) + O2/2 = S1/(nΔt) − O1/2 + (I1 + I2)/2 on the storage-outflow table.
@@ -1810,7 +2058,9 @@
         };
         el.baseflow = { method: p['Baseflow'], layers: [1, 2, 3].map(j => ({ reservoirs: num(p[`GW-${j} Number Reservoirs`]), route: num(p[`GW-${j} Routing Coefficient`]), initial: num(p[`GW-${j} Initial Baseflow`]), initialRatio: num(p[`GW-${j} Initial Flow/Area Ratio`]) })).filter(l => !isNaN(l.route)), recession: num(p['Recession Factor']), initialPerArea: num(p['Initial Flow/Area Ratio']), thresholdRatio: num(p['Threshold Flow To Peak Ratio'] ?? p['Threshold Flow to Peak Ratio']), thresholdFlow: num(p['Threshold Flow']), initialDischarge: num(p['Initial Baseflow'] ?? p['Initial Discharge']), monthly: b.lines.filter(([k]) => k === 'Monthly rate').map(([, v]) => num(v)) };
       } else if (b.kind === 'Reach') {
-        el.route = { method: p['Route'], K: num(p['Muskingum K']), X: num(p['Muskingum x']), steps: num(p['Muskingum Steps'] || 1), lag: num(p['Lag']), table: p['Storage Outflow Table Name'], subreaches: num(p['Number of Reaches'] || 1), initial: p['Initial Variable'], initialOutflow: num(p['Initial Outflow']) };
+        el.route = { method: p['Route'], K: num(p['Muskingum K']), X: num(p['Muskingum x']), steps: num(p['Muskingum Steps'] || 1), lag: num(p['Lag']), table: p['Storage Outflow Table Name'], subreaches: num(p['Number of Reaches'] || p['Number Subreaches'] || p['Number of Subreaches'] || 1), initial: p['Initial Variable'], initialOutflow: num(p['Initial Outflow']),
+          channel: { shape: p['Channel'], length: num(p['Length']), slope: num(p['Energy Slope'] ?? p['Slope']), n: num(p['Mannings n']), width: num(p['Bottom Width'] ?? p['Width']), side: num(p['Side Slope']), diameter: num(p['Diameter']), leftN: num(p['Left Mannings n']), rightN: num(p['Right Mannings n']), section: p['Cross Section Name'], ratio: num(p['Ratio of n values']), tables: { flow: p['Flow Table Name'], area: p['Cross-Section Area Table Name'], width: p['Top Width Table Name'], perimeter: p['Wetted Perimeter Table Name'] } },
+          spaceTime: p['Space-Time Method'], indexType: p['Index Parameter Type'], indexFlow: num(p['Index Flow']), indexCelerity: num(p['Index Celerity']), routeStep: num(p['Route Time Step']), depthIter: num(p['Maximum Depth Iterations']) || 20, routeIter: num(p['Maximum Route Step Iterations']) || 30, invert: num(p['Invert Elevation']), span: num(p['Straddle Duration']) };
       } else if (b.kind === 'Reservoir') {
         el.reservoir = readReservoir(b);
       } else if (b.kind === 'Diversion') {
@@ -2102,7 +2352,7 @@
         const sum = a => a.reduce((s, v) => s + v, 0);
         r = { kind: e.kind, area: e.area, precip: p, loss, excess, direct, base, outflow: total, sma, totals: { precip: sum(p), loss: sum(loss), excess: sum(excess) } };
       } else if (e.kind === 'Reach') {
-        r = { kind: e.kind, area, inflow, outflow: route(inflow, e.route, dtMin, pdata, name) };
+        r = { kind: e.kind, area, inflow, outflow: route(inflow, e.route, dtMin, pdata, name, u) };
       } else if (e.kind === 'Reservoir') {
         r = { kind: e.kind, area, inflow, ...reservoirRoute(inflow, e.reservoir, pdata, dtMin, u, name, times, gages) };
       } else if (e.kind === 'Diversion') {
