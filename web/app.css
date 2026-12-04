@@ -126,6 +126,12 @@ header.top { padding-block: 20px 0; display: grid; gap: 10px; }
 .zoom-ctl button + button { border-top: 1px solid var(--line); }
 .zoom-ctl button:hover { color: var(--accent); background: var(--accent-soft); }
 .zoom-ctl button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.zoom-ctl button svg { display: block; margin: auto; }
+/* the map switch sits right under the enlarge button and stays reachable in every view */
+#net-map[aria-checked="true"] { color: var(--accent-ink); background: var(--accent); }
+.net-panel.as-list #net-map, .net-panel.as-map #net-map { visibility: visible; pointer-events: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.net-panel.as-map #net-map[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.net-panel.as-list #z-fit + #net-map, .net-panel.as-map #z-fit + #net-map { margin-top: 4px; }
 .zoom-lvl { position: absolute; left: 8px; bottom: 6px; font: 500 11px var(--font-mono); color: var(--muted); pointer-events: none; }
 #net .link { stroke: var(--line); stroke-width: 2.5; fill: none; }
 #net .link.div { stroke-dasharray: 6 5; }
@@ -148,7 +154,8 @@ header.top { padding-block: 20px 0; display: grid; gap: 10px; }
 /* in list view the enlarge button stays in its place over the list, faint until pointed at */
 .net-panel.as-list > .net-box { z-index: 2; }
 .net-panel.as-list #z-fit { visibility: visible; opacity: .2; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; transition: opacity .15s; }
-.net-panel.as-list #z-fit:hover, .net-panel.as-list #z-fit:focus-visible { opacity: 1; color: var(--accent); }
+.net-panel.as-list #net-map { opacity: .2; transition: opacity .15s; }
+.net-panel.as-list #z-fit:hover, .net-panel.as-list #z-fit:focus-visible, .net-panel.as-list #net-map:hover, .net-panel.as-list #net-map:focus-visible { opacity: 1; color: var(--accent); }
 .net-list { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; min-height: 0; overflow: hidden; }
 .list-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .nl-dir { font: 600 15px/1 var(--font-body); width: 34px; flex: none; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink-2); cursor: pointer; padding: 0; }
@@ -278,7 +285,7 @@ svg.strip { display: block; width: 100%; height: 12px; border-radius: 3px; overf
 .net-panel > .map-wrap[hidden] { display: none; }
 .net-panel.as-map > .net-box, .net-panel.as-map > #net-legend { visibility: hidden; }
 .net-panel.as-map > .net-box { z-index: 1100; pointer-events: none; }
-.net-panel.as-map #z-fit { visibility: visible; pointer-events: auto; opacity: .55; }
+.net-panel.as-map #z-fit { visibility: visible; pointer-events: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .net-panel.as-map #z-fit:hover, .net-panel.as-map #z-fit:focus-visible { opacity: 1; color: var(--accent); }
 .net-panel.as-map .zoom-ctl { border-color: transparent; background: transparent; }
 .map { min-height: 340px; height: 100%; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); font: 13px var(--font-body); }

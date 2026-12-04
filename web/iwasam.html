@@ -94,7 +94,7 @@ try { const t = localStorage.getItem('hms-theme'); if (t === 'dark' || t === 'li
 
   <section class="main">
     <div class="panel net-panel">
-      <div class="panel-head net-head"><h2 data-i18n="netTitle"></h2><button type="button" class="switch" id="net-mode" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="listView"></span></button><button type="button" class="switch" id="net-map" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="mapView"></span></button><span class="hint" id="net-hint"></span></div>
+      <div class="panel-head net-head"><h2 data-i18n="netTitle"></h2><button type="button" class="switch" id="net-mode" role="switch" aria-checked="false"><span class="track"></span><span data-i18n="listView"></span></button><span class="hint" id="net-hint"></span></div>
       <div class="net-box" id="net-box">
         <svg id="net" role="img" aria-label="Basin network"></svg>
         <div class="zoom-ctl">
@@ -102,6 +102,7 @@ try { const t = localStorage.getItem('hms-theme'); if (t === 'dark' || t === 'li
           <button type="button" id="z-out" data-i18n-title="zOut" aria-label="Zoom out">−</button>
           <button type="button" id="z-sel" data-i18n-title="zSel" aria-label="Zoom to element">◎</button>
           <button type="button" id="z-fit" data-i18n-title="zFit" aria-pressed="false">⤢</button>
+          <button type="button" id="net-map" role="switch" aria-checked="false" data-i18n-title="mapView" aria-label="Map"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z"/><path d="M9 4v13.5M15 6.5V20"/></svg></button>
         </div>
         <span class="zoom-lvl" id="z-lvl"></span>
       </div>
