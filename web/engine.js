@@ -1,6 +1,6 @@
 // Mini HEC-HMS engine: reads HEC-HMS 4.x project files (text + DSS 7) and runs
 // an event simulation in the browser or Node.
-// Loss: None, Initial+Constant, SCS Curve Number, Exponential, Green and Ampt. Transform: None, User-Specified UH,
+// Loss: None, Initial+Constant, SCS Curve Number, Exponential, Green and Ampt, Smith Parlange. Transform: None, User-Specified UH,
 // Clark, SCS, Snyder (standard). Baseflow: None, Recession, Monthly Constant. Routing: None, Lag, Muskingum,
 // Modified Puls.
 // Reservoir: controlled outflow (orifice, box/circular culvert, head-discharge pump, ogee /
@@ -713,7 +713,92 @@
         return r;
       });
     }
+    if (prm.method === 'Smith Parlange') return apply(smithParlange(prm, dtH, k));
     throw new Error(msg('unsupported', 'LossRate', prm.method));
+  }
+  // HEC-HMS 4.13 bracketed Brent root finder (hms.model.basin.o_0): f(x) = target from (x1, x2)
+  function brentHms(f, target, x1, x2, tol) {
+    const NEG = -3.4028234663852886e38;
+    let a = x1, b = x2;
+    if (a === b) b = 1.01 * a;
+    let fa = f(a) - target, fb = f(b) - target, ok = false;
+    if (fa !== NEG && fb !== NEG) for (let i = 0; i < 50; i++) {
+      if (fa * fb < 0) { ok = true; break; }
+      if (fa * fb === 0) break;
+      if (Math.abs(fa) < Math.abs(fb)) { a += 1.6 * (a - b); fa = f(a) - target; } else { b += 1.6 * (b - a); fb = f(b) - target; }
+    }
+    if (!ok) { if (fa === 0) return a; if (fb === 0) return b; return null; }
+    let c = b, fc = fb, d = 0, e = 0;
+    for (let i = 0; i < 100; i++) {
+      if (fb * fc > 0) { c = a; fc = fa; d = e = b - a; }
+      if (Math.abs(fc) < Math.abs(fb)) { a = b; b = c; c = a; fa = fb; fb = fc; fc = fa; }
+      const m = 0.5 * (c - b);
+      if (Math.abs(m) <= tol || fb === 0) return b;
+      const t1 = 4.440892098500626e-16 * Math.abs(b) + 0.5 * tol;
+      if (Math.abs(e) >= t1 && Math.abs(fa) > Math.abs(fb)) {
+        const s = fb / fa;
+        let p, q;
+        if (a === c) { p = 2 * m * s; q = 1 - s; }
+        else { const qq = fa / fc, r = fb / fc; p = s * (2 * m * qq * (qq - r) - (b - a) * (r - 1)); q = (qq - 1) * (r - 1) * (s - 1); }
+        if (p > 0) q = -q;
+        p = Math.abs(p);
+        if (2 * p < Math.min(3 * m * q - Math.abs(t1 * q), Math.abs(e * q))) { e = d; d = p / q; } else { d = e = m; }
+      } else { d = e = m; }
+      a = b; fa = fb;
+      b = Math.abs(d) > t1 ? b + d : b + (m > 0 ? Math.abs(t1) : -Math.abs(t1));
+      fb = f(b) - target;
+    }
+    return b;
+  }
+  // Smith-Parlange infiltration as HEC-HMS 4.13 does it (hms.model.basin.h.ab_0), in mm and minutes.
+  // Without a temperature gage HEC-HMS evaluates the water density/viscosity tables at 0 °C.
+  function smithParlange(prm, dtH, k) {
+    if (prm.spTempGage) throw new Error(msg('unsupported', 'LossRate', 'Smith Parlange + Temperature Gage'));
+    const NEG = -3.4028234663852886e38;
+    const Ur = prm.spResidual, Vs = prm.spSaturated, Ti = Math.min(Vs, Math.max(Ur, prm.gaInitial));
+    const Wb = prm.spBubbling * k, lam = prm.spPore, Yk = prm.gaConductivity * k;
+    const beta = isNaN(prm.spBeta) ? null : 0; // read only together with a temperature gage
+    const d7 = 2 + 3 * lam, eta = d7 / lam;
+    const lin = (xs, ys, x) => { if (x < xs[0]) return ys[0]; if (x > xs[xs.length - 1]) return ys[ys.length - 1]; let i = 1; while (i < xs.length - 1 && x > xs[i]) i++; return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1]); };
+    const RT = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70], RHO = [1000, 1000, 1000, 999, 998, 997, 996, 994, 992, 990, 988, 986, 983, 981, 978];
+    const MT = [0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70], MU = [0.00179, 0.00151, 0.00131, 0.00114, 0.001, 8.91e-4, 7.97e-4, 7.2e-4, 6.53e-4, 5.47e-4, 4.66e-4, 4.04e-4];
+    const rho = (T) => lin(RT, RHO, T), mu = (T) => lin(MT, MU, T);
+    const q = (x) => (x - Ur) / (Vs - Ur);
+    const r = (T) => beta === null ? 1 : (beta - T) / (beta - 25);
+    const kk = (T) => d7 / (d7 - 1) * Wb * Math.pow(r(T), 2);
+    const o = (T) => Wb * r(T) * 0.001;
+    const tK = () => Yk * mu(25) / 9777.23005 * 0.001 * 2.777777777777778e-4;
+    const c = (s, T) => s * tK() * rho(T) * 9.80665 / mu(T) / (d7 / (d7 - 1) * o(T)) * (1 - Math.pow(q(Ti), eta)) / (Vs - Ti);
+    const p = (x) => Math.sqrt(0.25 + 1 / (2 * x)) + 0.25 + 0.25 * Math.sqrt(x / (x + 8));
+    const solveAh = (i14, i15, ah, T) => {
+      const d11 = Math.pow(q(Ti), eta), target = 1 / (1 - d11) * (i14 / i15 - d11), x0 = c(ah, T);
+      const x = brentHms(p, target, x0, 0.8 * x0, 0.001);
+      return (Vs - Ti) / (1 - d11) * (x === null ? 0 : x);
+    };
+    const T = 0, dtM = 60 * dtH;
+    // index 0 is the run start, which HEC-HMS does not step through: its clock starts one step later
+    let af = 0, ah = -1, aj = -dtM, an = NEG, al = false;
+    const ap = NEG, ar = 0;
+    return (P) => {
+      let l;
+      if (!al) {
+        const i13 = Yk * Math.pow(q(Ti), eta) / 60, i14 = P / dtM, i15 = Yk / 60, dTh = Vs - Ti;
+        if (i14 > i15) {
+          const d16 = dTh * Math.log((i14 - i13) / (i14 - i15)) * kk(T);
+          if (af < d16 && d16 < af + P) { ah = aj + (d16 - af) / i14; al = true; ah = solveAh(i14, i15, ah, T); }
+          else if (an !== NEG) {
+            const d17 = dTh * Math.log((an - i13) / (an - i15)) * kk(ap);
+            if (d16 < af && af < d17) { ah = aj + dtM; al = true; ah = solveAh(i14, i15, ah, T); }
+          }
+        }
+      }
+      if (al && ah > 0) {
+        const x = p(c((aj + ar - ah) * 60, T)), d22 = Math.pow(q(Ti), eta);
+        l = Math.min(tK() * rho(T) * 9.80665 / mu(T) * (x * (1 - d22) + d22) * 1000 * 60 * dtM, P);
+      } else l = P;
+      af += P; aj += dtM; an = P / dtM;
+      return l;
+    };
   }
 
   // ---------- transform ----------
@@ -2224,7 +2309,8 @@
         el.loss = { method: p['LossRate'], initialLoss: num(p['Initial Loss'] ?? p['Initial Range']), constantRate: num(p['Constant Loss Rate'] ?? p['Percolation Rate']), initialDeficit: num(p['Initial Deficit']), maxDeficit: num(p['Maximum Deficit']), impervious: num(p['Percent Impervious Area'] || 0), cn: num(p['Curve Number']), ia: num(p['Initial Abstraction']),
           expStart: num(p['Start Loss Coefficient']), expRatio: num(p['Loss Coefficient Ratio']), expExponent: num(p['Precip Exponent']),
           gaVariable: p['Initial Variable'], gaDeficit: num(p['Moisture Deficit']), gaInitial: num(p['Initial Content']), gaSaturated: num(p['Saturated Content']),
-          gaCapillarity: p['Capillarity Method'], gaSuction: num(p['Wetting Front Suction']), gaSorptivity: num(p['Soil Sorptivity']), gaConductivity: num(p['Hydraulic Conductivity']) };
+          gaCapillarity: p['Capillarity Method'], gaSuction: num(p['Wetting Front Suction']), gaSorptivity: num(p['Soil Sorptivity']), gaConductivity: num(p['Hydraulic Conductivity'] ?? p['Saturated Conductivity']),
+          spResidual: num(p['Residual Content']), spSaturated: num(p['Saturated Content']), spBubbling: num(p['Bubbling Pressure']), spPore: num(p['Pore Distribution']), spBeta: num(p['Beta Zero']), spTempGage: p['Temperature Gage'] || '' };
         el.transform = { method: p['Transform'], tc: num(p['Time of Concentration']), storage: num(p['Storage Coefficient']), lag: num(p['Lag']), uhName: p['Unit Hydrograph Name'], passes: num(p['Tabular Passes']) || 0, snyderMethod: p['Snyder Method'], modClarkMethod: p['Mod Clark Method'], uhType: p['Unitgraph Type'], tp: num(p['Snyder Tp']), cp: num(p['Snyder Cp']) };
         el.canopy = { method: p['Canopy'], initPct: num(p['Initial Canopy Storage Percent']), capacity: num(p['Canopy Storage Capacity']), crop: num(p['Crop Coefficient']), allowSim: p['Allow Simultaneous Precip Et'] };
         el.surface = { method: p['Surface'], initPct: num(p['Initial Surface Storage Percent']), capacity: num(p['Surface Storage Capacity']) };
